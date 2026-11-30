@@ -4,6 +4,7 @@
 
 ### Added
 - **Structural graph diagnostics (RFC-0001, phase 1):** `@mnstry/atelier/graph/structure` exports `inspectGraphStructure(graph)`, which reports a relation that points back to its own record, a cycle among `supersedes`, `depends_on` or `belongs_to` relations, and a record that is still `active` although another active record supersedes it. `atelier graph` prints these as warnings beside the graph. They never enter the graph artifact, never change an exit code and refuse nothing.
+- **Knowledge constraints (RFC-0001, phase 2, experimental):** new opt-in contract `atelier-knowledge-constraints@v1` and `@mnstry/atelier/knowledge/constraints`. A `knowledge-constraints.json` beside the project config, bound to the exact knowledge plan by digest, can close a predicate to the plan's declared mappings, require or limit a relation per record, and forbid concept tags from sharing a record. `atelier knowledge check` evaluates it (or `--constraints FILE`) and exits 1 when it is violated, stale or invalid. A workspace without the document gets unchanged output. The knowledge plan contract is not modified.
 
 ## 0.3.1
 

@@ -3,6 +3,10 @@ import { commandProject, parseArgs } from '../project/config.mjs'
 import { buildCanonicalGraph, createGraphFileCache } from '../graph/graph.mjs'
 import { inspectKnowledgePlan } from '../knowledge/plan.mjs'
 import {
+  inspectKnowledgeConstraints,
+  readKnowledgeConstraints,
+} from '../knowledge/constraints.mjs'
+import {
   createKnowledgeContext,
   encodeKnowledgeOutput,
   evaluateKnowledgeQuestions,
@@ -38,6 +42,7 @@ else try {
     'repo-path',
     'plan',
     ...(command === 'context' ? ['question', 'mode', 'max-bytes'] : []),
+    ...(command === 'check' ? ['constraints'] : []),
   ])
   if (Object.keys(args).some((key) => !allowed.has(key)))
     throw new Error('unknown knowledge option; see knowledge --help')
@@ -79,8 +84,30 @@ else try {
     const graph = buildCanonicalGraph(project, { fileCache: cache })
     if (command === 'check') {
       const result = inspectKnowledgePlan(plan, graph)
+      // Opt-in (RFC-0001 phase 2): a workspace without a constraints document
+      // gets byte-identical output. The key appears only when one is bound.
+      if (
+        args.constraints !== undefined &&
+        (typeof args.constraints !== 'string' || !args.constraints)
+      )
+        throw new Error('--constraints needs a file name')
+      const bound = readKnowledgeConstraints(project, args.constraints ?? null)
+      if (bound) {
+        console.error(
+          'notice: knowledge constraints are experimental (atelier-knowledge-constraints@v1)'
+        )
+        result.constraints = {
+          sha256: bound.sha256,
+          ...inspectKnowledgeConstraints({
+            plan,
+            planSha256: sha256,
+            constraints: bound.constraints,
+            graph,
+          }),
+        }
+      }
       process.stdout.write(encodeKnowledgeOutput(result))
-      if (!result.ok) process.exitCode = 1
+      if (!result.ok || (bound && !result.constraints.ok)) process.exitCode = 1
     } else {
       if (!graph.ok)
         throw new Error(

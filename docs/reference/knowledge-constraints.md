@@ -1,0 +1,123 @@
+# Knowledge constraints (experimental)
+
+A knowledge plan declares concepts and the directed relations between them.
+By itself the plan only reports coverage. A constraints document turns chosen
+parts of it into rules that `atelier knowledge check` refuses to pass.
+
+Constraints are opt-in. A workspace without a constraints document behaves
+exactly as before, and its `knowledge check` output is unchanged. The contract
+is `atelier-knowledge-constraints@v1`
+(`contracts/atelier-knowledge-constraints.v1.schema.json`), at `experimental`
+tier: its shape may change before it is promoted.
+
+## What a constraint is about
+
+A `concept:` tag says what a record is *about*. It does not make the record an
+instance of a business entity. Every rule here is a rule over the tags on
+records and the edges those records declare. A satisfied constraint does not
+establish meaning, truth or permission.
+
+## Opting in
+
+Commit `knowledge-constraints.json` beside `atelier.project.json`. To use
+another name, pass `--constraints FILE` to `atelier knowledge check`. A named
+file must exist. A symlink is not followed.
+
+To stop, delete the file. Nothing else changes.
+
+```json
+{
+  "schema": "atelier-knowledge-constraints@v1",
+  "plan": { "sha256": "<sha256 of the knowledge plan's bytes>" },
+  "scope": { "statuses": ["active"] },
+  "predicates": [
+    { "predicate": "depends_on", "closure": "closed", "untagged": "refuse", "external": "unevaluated" }
+  ],
+  "required": [
+    { "id": "equipment-needs-inspection", "relation": "loan-check", "end": "from", "min": 1 }
+  ],
+  "limits": [
+    { "id": "one-current-inspection", "relation": "loan-check", "end": "from", "max": 1 }
+  ],
+  "exclusive": [
+    { "id": "equipment-or-inspection", "concepts": ["equipment", "inspection"] }
+  ]
+}
+```
+
+The ids above refer to the invented equipment-loans plan in the
+`knowledge-workspace` template.
+
+## The plan binding
+
+`plan.sha256` is the SHA-256 of the exact bytes of the knowledge plan. If the
+plan changes, the constraints are **stale** and the check refuses until
+someone reviews them against the new plan and updates the digest. This keeps a
+rule from silently applying to a concept whose definition changed.
+
+## Scope
+
+`scope.statuses` lists the record statuses that are evaluated. It is required;
+there is no default. A record outside the scope is not a violation, cannot
+satisfy a requirement, and does not count toward a limit. The result reports
+`recordsOutOfScope` and `edgesOutOfScope` so a narrow scope is visible.
+
+## Rules
+
+**Closed predicate.** For a predicate listed under `predicates`, the plan's
+mappings for that predicate are the allowed set. A declared edge whose source
+and target tags match none of them is an `unmapped-edge` violation. A record
+with several concept tags passes if any pairing matches. A predicate that is
+not listed stays open. `related` is navigation and cannot be closed.
+
+Each closed predicate must state two dispositions:
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `untagged` | `refuse`, `allow` | What happens when an endpoint carries no concept tag from the plan. With `refuse`, removing a tag does not evade the rule. |
+| `external` | `unevaluated`, `refuse` | What happens when the target has no local record. `unevaluated` counts the edge in `edgesUnevaluatedExternal`. It is never reported as satisfied. |
+
+**Required relation.** Every in-scope record at the named `end` of a plan
+relation must have at least `min` matching declared edges to distinct in-scope
+records carrying the other concept. This is the per-record form of the plan's
+existing "required direction" warning.
+
+**Limit.** A record at the named `end` may have at most `max` such partners.
+A limit applies to one mapping, not to the predicate as a whole.
+
+**Exclusive tags.** The listed concept tags may not appear together on one
+in-scope record. If a document legitimately discusses two concepts, tag it
+with both and do not declare them exclusive.
+
+## The result
+
+When a constraints document is bound, `atelier knowledge check` adds one
+`constraints` key to its JSON output and prints an experimental notice on
+standard error. The key is absent when nothing is bound.
+
+| `status` | Meaning | Exit code |
+| --- | --- | --- |
+| `satisfied` | Every rule held. | unchanged |
+| `violated` | `violations` lists each finding with a code, the record, and a message. | 1 |
+| `stale` | The document is bound to a different plan. | 1 |
+| `invalid` | The document is malformed or names an unknown relation or concept. | 1 |
+| `unevaluated` | The graph itself has errors, so nothing was checked. | 1 |
+
+Violation codes: `unmapped-edge`, `untagged-endpoint`, `external-target`,
+`required-missing`, `limit-exceeded`, `exclusive-tags`. Output order is stable.
+
+## What is not covered yet
+
+- Only `atelier knowledge check` evaluates constraints. `knowledge context`,
+  `knowledge evaluate`, `atelier boundary check` and the installed git hooks do
+  not, so run `knowledge check` in CI if a violation must block a merge.
+- The check does not detect that the constraints document or the plan was
+  edited in the same change that made a violation disappear. Review edits to
+  either file.
+- Personal-workspace overlays are not evaluated.
+
+## Programmatic use
+
+`@mnstry/atelier/knowledge/constraints` exports `validateKnowledgeConstraints`,
+`readKnowledgeConstraints` and `inspectKnowledgeConstraints`. The inspector is
+pure: it reads its arguments and returns a report.

@@ -1,0 +1,19 @@
+{
+  "schema": "atelier-knowledge-constraints@v1",
+  "plan": {
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "scope": {
+    "statuses": [
+      "active"
+    ]
+  },
+  "required": [
+    {
+      "id": "r",
+      "relation": "loan-check",
+      "end": "from",
+      "min": 0
+    }
+  ]
+}

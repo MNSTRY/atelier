@@ -15,6 +15,17 @@ const INVALID_EXPECTATIONS = new Map([
   ...['campaign', 'hypothesis', 'request', 'source', 'bundle', 'assessment', 'decision', 'withdrawal', 'feedback', 'legacy-assessment', 'ledger', 'handoff'].map(shape => [`atelier-inquiry-${shape}`, new Map([['document.json', /must NOT have additional properties/]])]),
   ['atelier-boundary-delegations', new Map([['push-operation.v1.json', /operations.*must be equal to one of the allowed values/], ['unsigned.v1.json', /signature.*must be object/], ['authority-key.v1.json', /must NOT have additional properties/]])],
   ['atelier-boundary-owner-keys', new Map([['wrong-curve.v1.json', /crv.*must be equal to constant/], ['wrong-algorithm.v1.json', /algorithm.*must be equal to constant/]])],
+  ['knowledge-constraints', new Map([
+    ['wrong-schema-const.v1.json', /\/schema must be equal to constant/],
+    ['unknown-top-level-field.v1.json', /must NOT have additional properties/],
+    ['missing-scope.v1.json', /must have required property 'scope'/],
+    ['closed-related.v1.json', /\/predicates\/0\/predicate must be equal to one of the allowed values/],
+    ['missing-untagged-disposition.v1.json', /\/predicates\/0 must have required property 'untagged'/],
+    ['open-closure.v1.json', /\/predicates\/0\/closure must be equal to constant/],
+    ['zero-minimum.v1.json', /\/required\/0\/min must be >= 1/],
+    ['single-exclusive-concept.v1.json', /\/exclusive\/0\/concepts must NOT have fewer than 2 items/],
+    ['empty-statuses.v1.json', /\/scope\/statuses must NOT have fewer than 1 items/],
+  ])],
   ['atelier-graphmark', new Map([
     ['not-evidence.v1.json', /\/kg\/type must be equal to constant/],
     ['bad-digest.v1.json', /\/target\/contentDigest must match pattern/],

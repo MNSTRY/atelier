@@ -1,0 +1,19 @@
+{
+  "schema": "atelier-knowledge-constraints@v1",
+  "plan": {
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "scope": {
+    "statuses": [
+      "active"
+    ]
+  },
+  "exclusive": [
+    {
+      "id": "x",
+      "concepts": [
+        "equipment"
+      ]
+    }
+  ]
+}

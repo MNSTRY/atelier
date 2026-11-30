@@ -67,6 +67,10 @@ content. Add repository boundary policies and hooks through the existing
 [boundary workflow](../reference/repo-boundary-guard.md) when collaborating across trust domains.
 Use actual access controls at the consuming host.
 
+To turn a declared relationship into a rule that `knowledge check` refuses to
+pass, add an optional [constraints document](../reference/knowledge-constraints.md).
+It is experimental and changes nothing until you commit one.
+
 ## Domain ontology and source graph are different layers
 
 `kg.type` describes source records: document, evidence, artifact, decision, and

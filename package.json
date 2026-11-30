@@ -59,6 +59,8 @@
     "./graph": "./src/graph/graph.mjs",
     "./graph/structure": "./src/graph/structure.mjs",
     "./graphmark": "./src/graphmark/graphmark.mjs",
+    "./knowledge/constraints": "./src/knowledge/constraints.mjs",
+    "./contracts/atelier-knowledge-constraints.v1.schema.json": "./contracts/atelier-knowledge-constraints.v1.schema.json",
     "./graph-workspace": "./src/graph-workspace/index.mjs",
     "./graph-workspace/browser": "./src/graph-workspace/browser/index.mjs",
     "./projection": "./src/projection/project.mjs",

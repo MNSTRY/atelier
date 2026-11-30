@@ -108,6 +108,9 @@
     "./contracts/atelier-judgment.v1.schema.json": {
       "tier": "beta"
     },
+    "./contracts/atelier-knowledge-constraints.v1.schema.json": {
+      "tier": "experimental"
+    },
     "./contracts/atelier-knowledge.v1.schema.json": {
       "tier": "beta"
     },
@@ -323,6 +326,9 @@
     },
     "./knowledge": {
       "tier": "beta"
+    },
+    "./knowledge/constraints": {
+      "tier": "experimental"
     },
     "./knowledge-health": {
       "tier": "beta"

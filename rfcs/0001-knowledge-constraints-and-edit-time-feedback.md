@@ -103,9 +103,10 @@ RFC with evidence from real workspaces.
 
 A new contract, `contracts/atelier-knowledge-constraints.v1.schema.json`
 (`atelier-knowledge-constraints@v1`), closed at every level with the standard
-`ext` container. A workspace opts in by committing a constraints file and
-naming it in its project config. A workspace without one behaves exactly as
-today.
+`ext` container. A workspace opts in by committing `knowledge-constraints.json`
+beside its project config, or by passing `--constraints FILE`. The project
+config contract is closed, so the binding is by file presence and not by a new
+config key. A workspace without the file behaves exactly as today.
 
 ```json
 {
@@ -342,7 +343,7 @@ a constraints file. Recommended adoption order: run Phase 1 warnings and fix
 what they show; add a constraints file with `required` rules only; close
 predicates one at a time.
 
-**Rollback path.** Remove the constraints binding from project config. The
+**Rollback path.** Delete the constraints file. The
 workspace returns to current behavior with no data change. Removing a
 harness's wiring removes the edit-time feedback and nothing else.
 
@@ -441,3 +442,15 @@ starter:**
 1. Is the `knowledge context` output a closed contract? The constraints label
    must be added in a way that does not widen it. Confirm before Phase 2 is
    built.
+
+## Implementation status
+
+- **Phase 1:** implemented.
+- **Phase 2:** the contract, the validator and `atelier knowledge check` are
+  implemented. Not yet implemented: the `knowledge context` and `evaluate`
+  label, the `atelier boundary check` call, the Knowledge Health profile, the
+  "rule changed in this change" finding, registering the plan schema in the
+  compatibility corpus, and an example constraints file in the
+  `knowledge-workspace` template (template files are digest-pinned, so that
+  needs the template upgrade path).
+- **Phases 3 and 4:** not started.
