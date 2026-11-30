@@ -232,6 +232,10 @@ step, or a person at a terminal. Atelier does not know or care which.
 `--offline` also becomes available as a project config setting so a workspace
 can make it the default.
 
+The two `boundary check` building blocks were withdrawn before release; see
+Decision 6. `check --changed` composes graph validation, Phase 1 and Phase 2
+only, and boundary rules stay with the pre-commit hook.
+
 **The neutral entry point.** `atelier check --changed [--paths-from FILE | --stdin] --json`
 composes the three building blocks, always offline and never writing.
 
@@ -440,6 +444,12 @@ starter:**
    "rule changed in this change" finding. A real review-requiring path in the
    boundary policy is a condition of promoting the constraints contract to
    `beta`, and needs its own RFC because it changes a stable contract.
+6. Phase 3 does not judge boundary placement rules at edit time. A
+   working-tree snapshot built with `git add` on a copied index runs the
+   repository's filters and hooks, touches split-index storage, and honours
+   `assume-unchanged`, so it can neither promise to write nothing nor judge
+   every changed file. The pre-commit hook keeps enforcing boundary rules on
+   the staged change, unchanged. A non-executing snapshot needs its own RFC.
 
 ## Open questions
 
@@ -460,20 +470,13 @@ was settled by putting the label on standard error.
   the plan schema in the compatibility corpus, and an example constraints file
   in the `knowledge-workspace` template (template files are digest-pinned, so
   that needs the template upgrade path).
-- **Phase 3:** implemented: `atelier graph --validate`, `atelier boundary
-  check --working-tree` and `--offline`, `atelier check --changed` with the
+- **Phase 3:** implemented: `atelier graph --validate`, `atelier check
+  --changed` (graph, structure and constraints; see Decision 6) with the
   `atelier-check-result@v1` contract, the host-neutral guide, and the skill
-  instruction. Working-tree mode judges a temporary copy of the index whose
-  new blobs go to a temporary object directory that reads the repository's
-  store as an alternate, with optional locks and lazy fetching off, so the
-  real index, object store and network are untouched (Git may refresh the
-  timestamp of an existing object or shared index it reads); everything temporary is
-  removed on completion, on a throw, or at normal process exit, and what a run
-  killed by a signal leaves is removed by a later run once it is an hour old
-  and its owner process is gone. Deviations:
-  attribution findings are deferred to the commit gate because they cannot be
-  settled offline; and an error outside the changed set still fails the check,
-  with its count and code shown but not its file. A finding that names no
-  file (an unreadable boundary policy, for example) is always shown. No timing
-  ceiling has been measured yet.
+  instruction. The check writes nothing: its one Git call lists changes with
+  optional locks and lazy fetching off. Deviations: an error outside the
+  changed set still fails the check, with its count and code shown but not its
+  file; a finding that names no file is always shown; a finding about several
+  records names only the changed ones; and shown messages carry no machine
+  paths. No timing ceiling has been measured yet.
 - **Phase 4:** not started.

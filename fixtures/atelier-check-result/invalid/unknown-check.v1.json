@@ -9,7 +9,6 @@
     "graph": "ran",
     "structure": "ran",
     "constraints": "not-configured",
-    "boundary": "ran",
     "network": "ran"
   },
   "findings": [],
@@ -19,7 +18,6 @@
   },
   "omitted": {
     "outsideChangedSet": 0,
-    "deferredToCommitGate": 1,
     "codes": []
   },
   "authority": "Feedback after a write. It cannot undo one. The git hooks and CI remain the enforcement authority."

@@ -176,21 +176,15 @@ test('graph --validate writes nothing, passes a valid unsynced edit, and fails o
   assert.equal(cli(w.dir, ['graph', '--validate', '--check']).status, 2)
 })
 
-test('a boundary policy that is present but unreadable is an error, never "not configured"', t => {
+test('boundary placement rules are left to the pre-commit hook, and the result says so', t => {
   const w = workspace(t)
-  const policy = path.join(w.dir, 'boundary-policy.v1.json')
-  if (process.platform !== 'win32') {
-    fs.symlinkSync(path.join(w.temporary, 'nowhere.json'), policy)
-    const dangling = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/forecast.md\n' }))
-    assert.equal(dangling.checks.boundary, 'invalid', 'a dangling symlink is present, not absent')
-    fs.rmSync(policy)
-  }
-  fs.writeFileSync(policy, '{ broken')
+  fs.writeFileSync(path.join(w.dir, 'boundary-policy.v1.json'), '{ broken')
   const run = cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/forecast.md\n' })
-  assert.equal(run.status, 1, run.stdout)
+  assert.equal(run.status, 0, run.stdout)
   const report = result(run)
-  assert.equal(report.checks.boundary, 'invalid')
-  assert.ok(report.findings.some((f) => f.code === 'boundary-policy-invalid' && f.path === 'boundary-policy.v1.json'), 'shown even when the policy is not in the changed set')
+  assert.equal('boundary' in report.checks, false)
+  assert.match(report.authority, /Boundary placement rules are not checked here/)
+  assert.equal(cli(w.dir, ['check', '--changed', '--json', '--actor', 'someone']).status, 2, 'boundary-only options are refused')
 })
 
 test('errors caused by the changed file are shown: duplicate ids, a re-bound plan and names with spaces', t => {

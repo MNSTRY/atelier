@@ -1,26 +1,24 @@
 #!/usr/bin/env node
 // atelier check --changed (RFC-0001 phase 3): one harness-neutral edit-time
-// check. Any caller can run it after files change. It never writes source or
-// artifacts and never uses the network. It reports; the git hooks and CI stay
-// the enforcement authority. Output is atelier-check-result@v1.
+// check. Any caller can run it after files change. It runs graph validation,
+// structural warnings and knowledge constraints, never writes, and never uses
+// the network. Boundary placement rules are not judged here: the pre-commit
+// hook and CI stay the enforcement authority. Output is atelier-check-result@v1.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { buildGraph } from '../graph/graph.mjs'
 import { inspectGraphStructure } from '../graph/structure.mjs'
-import { checkBoundaryPolicy, loadBoundaryPolicy } from '../boundary/policy.mjs'
 import { DEFAULT_CONSTRAINTS_FILE, DEFAULT_PLAN_FILE, knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
-import { commandProject, firstString, parseArgs } from '../project/config.mjs'
+import { commandProject, parseArgs } from '../project/config.mjs'
 import { sanitizedGitEnvironment } from '../runtime/git-adapter.mjs'
 import { pathRedactor } from '../runtime/path-labels.mjs'
 
 export const CHECK_RESULT_SCHEMA = 'atelier-check-result@v1'
 const MAX_INPUT_BYTES = 1024 * 1024
 const MAX_PATHS = 10000
-const AUTHORITY = 'Feedback after a write. It cannot undo one. The git hooks and CI remain the enforcement authority.'
-// Attribution is a commit-time question; offline edit-time checks cannot settle it.
-const COMMIT_GATE_CODES = new Set(['actor-resolution-refused', 'private-domain-actor-unverified', 'private-domain-actor-mismatch', 'private-domain-delegated-operator'])
+const AUTHORITY = 'Feedback after a write. It cannot undo one. Boundary placement rules are not checked here. The git hooks and CI remain the enforcement authority.'
 // Git reads here take no optional locks (a status refresh would rewrite the
 // index and could collide with a concurrent commit) and never fetch lazily.
 const quietGitEnvironment = () => ({ ...sanitizedGitEnvironment(), GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' })
@@ -149,9 +147,9 @@ function graphErrorPaths(message, repoByName) {
 function run(argv) {
   const args = parseArgs(argv)
   const json = Boolean(args.json)
-  const allowed = new Set(['_', 'changed', 'paths-from', 'stdin', 'json', 'project', 'project-config', 'repo-path', 'actor'])
+  const allowed = new Set(['_', 'changed', 'paths-from', 'stdin', 'json', 'project', 'project-config', 'repo-path'])
   const base = { schema: CHECK_RESULT_SCHEMA, verdict: 'refused', changed: { source: null, count: 0 }, checks: {}, findings: [],
-    counts: { errors: 0, warnings: 0 }, omitted: { outsideChangedSet: 0, deferredToCommitGate: 0, codes: [] }, authority: AUTHORITY }
+    counts: { errors: 0, warnings: 0 }, omitted: { outsideChangedSet: 0, codes: [] }, authority: AUTHORITY }
   try {
     if (!args.changed || args._.length) throw new Refusal('usage: atelier check --changed [--paths-from FILE | --stdin] [--json]')
     if (Object.keys(args).some((key) => !allowed.has(key))) throw new Refusal('unknown option; see atelier check --help')
@@ -235,27 +233,6 @@ function run(argv) {
       const located = finding.node ? withSidecar(at(nodePath.get(finding.node))) : files.map((file) => at(path.join(project.configDir, file), finding.path ?? file))
       add({ severity: finding.severity, code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ?? null }, located, { anchored: Boolean(finding.node || files.length) })
     }
-
-    const loaded = loadBoundaryPolicy(project)
-    if (loaded.ok) {
-      const report = checkBoundaryPolicy({ project, policy: loaded.policy, workingTree: true, allowNetworkActorResolution: false, actor: firstString(args.actor) })
-      for (const finding of report.findings) {
-        if (COMMIT_GATE_CODES.has(finding.code)) {
-          result.omitted.deferredToCommitGate += 1
-          continue
-        }
-        if (finding.code === 'knowledge-graph-invalid') continue // already reported above
-        const repo = finding.repo ? repoByName.get(finding.repo) : null
-        const absolute = repo && finding.path ? path.join(repo.path, finding.path) : null
-        add({ severity: finding.severity === 'error' ? 'error' : 'warning', code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ? `${finding.repo ?? ''}/${finding.path}` : null }, withSidecar(at(absolute, finding.path ? `${finding.repo ?? ''}/${finding.path}` : null)), { anchored: Boolean(finding.path || finding.node) })
-      }
-      result.checks.boundary = 'ran'
-    } else if (present(loaded.policyPath)) {
-      // Present but unreadable is not "not configured": the edit may have broken
-      // it. Always shown, because it switches off the whole boundary check.
-      result.checks.boundary = 'invalid'
-      add({ severity: 'error', code: 'boundary-policy-invalid', message: 'the boundary policy could not be read; the boundary check did not run', path: path.relative(project.configDir, loaded.policyPath).split(path.sep).join('/') })
-    } else result.checks.boundary = 'not-configured'
 
     // Every error counts toward the verdict, wherever it is: a clean committed
     // tree has none, so an error elsewhere was most likely caused by this edit.

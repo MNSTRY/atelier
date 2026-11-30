@@ -485,17 +485,6 @@ export function parsePushRefInput(text) {
     : { ok: true, kind: updates.length > 0 ? 'valid' : 'empty', updates, issues: [] }
 }
 
-// Extra Git environment registered for a temporary index (the working-tree
-// check of RFC-0001): a private object directory with the repository's store
-// as an alternate, so judging the working tree writes nothing into the
-// repository. Registered and released by the caller that owns the index.
-const INDEX_ENVIRONMENTS = new Map()
-
-export function registerIndexEnvironment(indexFile, env) {
-  INDEX_ENVIRONMENTS.set(indexFile, Object.freeze({ ...env }))
-  return () => INDEX_ENVIRONMENTS.delete(indexFile)
-}
-
 export function gitOutputResult(repoRoot, args, {
   encoding = 'utf8',
   gitExecutable = 'git',
@@ -507,7 +496,7 @@ export function gitOutputResult(repoRoot, args, {
   let result
   // A hook names the index being committed (`git commit -a` writes a temporary
   // one); every other variable from the caller's Git environment is dropped.
-  const env = indexFile ? { ...sanitizedGitEnvironment(), GIT_INDEX_FILE: indexFile, ...(INDEX_ENVIRONMENTS.get(indexFile) ?? {}) } : sanitizedGitEnvironment()
+  const env = indexFile ? { ...sanitizedGitEnvironment(), GIT_INDEX_FILE: indexFile } : sanitizedGitEnvironment()
   try {
     result = runner(gitExecutable, ['-C', repoRoot, ...args], { encoding, maxBuffer, env, ...(timeout === undefined ? {} : { timeout, killSignal: 'SIGKILL' }) })
   } catch (error) {
@@ -730,16 +719,14 @@ function readBinaryChanges({ repoRoot, revisions, sections, rules, exceptions, r
       continue
     }
     if (declared) {
-      const scan = readArtifact({ context: artifactContext, section, repoRoot, repo, gitExecutable, gitRunner, exceptions, indexFile })
+      const scan = readArtifact({ context: artifactContext, section, repoRoot, repo, gitExecutable, gitRunner, exceptions })
       findings.push(...scan.findings); diagnostics.push(...scan.diagnostics)
       continue
     }
     // Read by object id: a path can be misread (":0:name" names an index stage).
-    // indexFile carries a working-tree check's temporary object directory.
     const result = artifactGitOutput(repoRoot, ['cat-file', 'blob', section.newBlob], {
       encoding: 'buffer',
       gitExecutable,
-      indexFile,
       maxBuffer: BINARY_FILE_MAX_BYTES + 1,
       runner: gitRunner,
       artifactContext,
@@ -1239,7 +1226,7 @@ export function executeArtifactScan(input, bytes) {
   return { matches, entryExceptionDispositions: [...dispositions.values()], expandedBytes: budget.expanded, entries: budget.entries, depthReached, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), profileDigest, coverage: binding.coverage }
 }
 
-function readArtifact({ context, section, repoRoot, repo, gitExecutable, gitRunner, exceptions, indexFile = null }) {
+function readArtifact({ context, section, repoRoot, repo, gitExecutable, gitRunner, exceptions }) {
   const profile = context.profile, limits = profile.limits
   const binding = profile.artifacts.find(item => item.repo === repo && item.path === section.path && item.blob === section.newBlob)
   const refuse = reason => {
@@ -1249,10 +1236,10 @@ function readArtifact({ context, section, repoRoot, repo, gitExecutable, gitRunn
   if (!binding || context.failed) return refuse('artifact-binding-unavailable')
   const started = Date.now()
   const remaining = () => Math.max(1, limits.timeoutMs - (Date.now() - started))
-  const type = artifactGitOutput(repoRoot, ['cat-file', '-t', binding.blob], { gitExecutable, indexFile, runner: gitRunner, timeout: remaining(), maxBuffer: 1024, artifactContext: context })
-  const size = artifactGitOutput(repoRoot, ['cat-file', '-s', binding.blob], { gitExecutable, indexFile, runner: gitRunner, timeout: remaining(), maxBuffer: 1024, artifactContext: context })
+  const type = artifactGitOutput(repoRoot, ['cat-file', '-t', binding.blob], { gitExecutable, runner: gitRunner, timeout: remaining(), maxBuffer: 1024, artifactContext: context })
+  const size = artifactGitOutput(repoRoot, ['cat-file', '-s', binding.blob], { gitExecutable, runner: gitRunner, timeout: remaining(), maxBuffer: 1024, artifactContext: context })
   if (!type.ok || typeof type.stdout !== 'string' || type.stdout.trim() !== 'blob' || !size.ok || typeof size.stdout !== 'string' || !/^\d+\n?$/.test(size.stdout) || Number(size.stdout.trim()) !== binding.bytes || !artifactWork(context, binding.bytes)) return refuse('artifact-type-size-or-work-limit')
-  const result = gitOutputResult(repoRoot, ['cat-file', 'blob', binding.blob], { gitExecutable, indexFile, runner: gitRunner, encoding: 'buffer', timeout: remaining(), maxBuffer: binding.bytes + 1 })
+  const result = gitOutputResult(repoRoot, ['cat-file', 'blob', binding.blob], { gitExecutable, runner: gitRunner, encoding: 'buffer', timeout: remaining(), maxBuffer: binding.bytes + 1 })
   if (!result.ok || !Buffer.isBuffer(result.stdout) || result.bytes !== binding.bytes) return refuse('artifact-read-incomplete')
   const bytes = result.stdout
   const sha256 = createHash('sha256').update(bytes).digest('hex')

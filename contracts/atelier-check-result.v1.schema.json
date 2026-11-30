@@ -3,7 +3,7 @@
   "$id": "https://mnstry.ai/schemas/atelier/atelier-check-result.v1.schema.json",
   "$comment": "contract revision 1.0.0 (contract-stability epoch)",
   "title": "atelier-check-result@v1",
-  "description": "Result of `atelier check --changed`: harness-neutral edit-time feedback. Experimental. It reports after a write and cannot undo one; git hooks and CI remain the enforcement authority. Findings are limited to the changed set; findings elsewhere are counted only.",
+  "description": "Result of `atelier check --changed`: harness-neutral edit-time feedback. Experimental. Boundary placement rules are not judged here; the pre-commit hook enforces them. It reports after a write and cannot undo one; git hooks and CI remain the enforcement authority. Findings are limited to the changed set; findings elsewhere are counted only.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -78,13 +78,6 @@
         "constraints": {
           "enum": [
             "ran",
-            "not-configured"
-          ]
-        },
-        "boundary": {
-          "enum": [
-            "ran",
-            "invalid",
             "not-configured"
           ]
         },
@@ -167,15 +160,10 @@
       "additionalProperties": false,
       "required": [
         "outsideChangedSet",
-        "deferredToCommitGate",
         "codes"
       ],
       "properties": {
         "outsideChangedSet": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "deferredToCommitGate": {
           "type": "integer",
           "minimum": 0
         },

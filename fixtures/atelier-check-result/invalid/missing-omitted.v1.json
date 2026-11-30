@@ -8,8 +8,7 @@
   "checks": {
     "graph": "ran",
     "structure": "ran",
-    "constraints": "not-configured",
-    "boundary": "ran"
+    "constraints": "not-configured"
   },
   "findings": [],
   "counts": {
