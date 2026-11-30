@@ -371,6 +371,19 @@ test('with --staged, a CRLF rule file under core.autocrlf is not reported as uns
   assert.ok(!knowledgeConstraintFindings(w.project, { staged: true }).some((f) => f.code === 'knowledge-rules-unstaged'))
 })
 
+test('with --staged, an untracked plan is flagged when the constraints are tracked, but an untracked constraints draft is not', t => {
+  const w = gitWorkspace(t)
+  w.write(closed())
+  git(w.dir, ['rm', '-q', '--cached', 'knowledge-plan.json'])
+  git(w.dir, ['add', DEFAULT_CONSTRAINTS_FILE])
+  const staged = knowledgeConstraintFindings(w.project, { staged: true })
+  assert.ok(staged.some((f) => f.code === 'knowledge-rules-unstaged' && f.path === 'knowledge-plan.json'), JSON.stringify(staged))
+
+  const draft = gitWorkspace(t)
+  draft.write(closed())
+  assert.ok(!knowledgeConstraintFindings(draft.project, { staged: true }).some((f) => f.code === 'knowledge-rules-unstaged'), 'a local draft only makes the gate stricter than CI')
+})
+
 test('gate findings refuse a malformed, stale or plan-less constraints document', t => {
   const w = gitWorkspace(t)
   fs.writeFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), '{not json')

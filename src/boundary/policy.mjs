@@ -543,7 +543,9 @@ function workingTreeTargets(project, gitExecutable = 'git') {
       const alternate = /["\\:;]/.test(realObjects) ? `"${realObjects.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : realObjects
       const extra = { GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_OBJECT_DIRECTORY: objectDir, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate }
       releases.push(registerIndexEnvironment(indexFile, extra))
-      const added = spawnSync(gitExecutable, ['-C', repo.path, 'add', '--all', '--', '.'], { encoding: 'utf8', env: { ...sanitizedGitEnvironment(), GIT_INDEX_FILE: indexFile, ...extra } })
+      // Write the temporary index whole: a split index would add a shared index
+      // file to the real .git, and fsmonitor or the untracked cache could update it.
+      const added = spawnSync(gitExecutable, ['-C', repo.path, '-c', 'core.splitIndex=false', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', 'add', '--all', '--', '.'], { encoding: 'utf8', env: { ...sanitizedGitEnvironment(), GIT_INDEX_FILE: indexFile, ...extra } })
       if (added.status !== 0) {
         failures.push({ repo, reason: 'working-tree-index-failed' })
         targets.set(repo, { root: repo.path, indexFile: null, skip: true })

@@ -285,9 +285,16 @@ function stagedRuleChanges(project, gitExecutable, env) {
 // compares against the loaded index with Git's own line-ending rules and never
 // writes it; `git diff` would refresh and rewrite the index, and `hash-object`
 // ignores the index and misreads a CRLF blob under core.autocrlf.
+//
+// A plan that is not in the index at all while the constraints are counts too:
+// the commit would bind rules to a plan it does not contain. An untracked
+// constraints draft does not: it only makes this gate stricter than CI.
 function unstagedRuleFiles(project, gitExecutable, env) {
   const listed = gitLines(gitExecutable, ['-C', project.configDir, 'ls-files', '-m', '-d', '-z', '--', ...RULE_FILES], env)
-  return [...new Set(listed.out.split('\0').filter(Boolean))].sort()
+  const files = new Set(listed.out.split('\0').filter(Boolean))
+  const tracked = new Set(gitLines(gitExecutable, ['-C', project.configDir, 'ls-files', '-z', '--', ...RULE_FILES], env).out.split('\0').filter(Boolean))
+  if (tracked.has(DEFAULT_CONSTRAINTS_FILE) && !tracked.has(DEFAULT_PLAN_FILE) && fs.existsSync(path.join(project.configDir, DEFAULT_PLAN_FILE))) files.add(DEFAULT_PLAN_FILE)
+  return [...files].sort()
 }
 
 /**
@@ -331,7 +338,7 @@ export function knowledgeConstraintFindings(project, { staged = false, gitExecut
   })
   for (const file of unstaged) {
     findings.push({ severity: 'error', code: 'knowledge-rules-unstaged', path: file,
-      message: `${file}: the working-tree copy differs from the staged one; stage or restore it so the rules judged are the rules being committed` })
+      message: `${file}: the working-tree copy differs from the staged one, or is not staged at all; stage or restore it so the rules judged are the rules being committed` })
   }
   if (readError) {
     findings.push({ severity: 'error', code: 'knowledge-constraints-invalid', path: DEFAULT_CONSTRAINTS_FILE, message: `${DEFAULT_CONSTRAINTS_FILE}: ${readError.message}` })

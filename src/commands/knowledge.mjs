@@ -165,7 +165,7 @@ else try {
         }
       } catch (error) {
         console.error(
-          `notice: knowledge constraints could not be read: ${error.message}`
+          `notice: knowledge constraints could not be read: ${error?.code ? `(${error.code})` : error.message}`
         )
       }
       process.stdout.write(encodeKnowledgeOutput(result))

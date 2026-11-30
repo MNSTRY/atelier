@@ -42,11 +42,10 @@ function emit(result, json) {
 
 function readInput(args) {
   if (args['paths-from'] !== undefined && args.stdin) throw new Refusal('use --paths-from FILE or --stdin, not both')
-  let text = null
-  if (args.stdin) {
+  // Bounded for any source: a pipe, FIFO or device reports no size up front.
+  const readBounded = (fd) => {
     const chunks = []
     let size = 0
-    const fd = 0
     const buffer = Buffer.alloc(65536)
     for (;;) {
       let read
@@ -62,12 +61,18 @@ function readInput(args) {
       if (size > MAX_INPUT_BYTES) throw new Refusal(`changed paths exceed ${MAX_INPUT_BYTES} bytes`)
       chunks.push(Buffer.from(buffer.subarray(0, read)))
     }
-    text = Buffer.concat(chunks).toString('utf8')
-  } else if (args['paths-from'] !== undefined) {
+    return Buffer.concat(chunks).toString('utf8')
+  }
+  let text = null
+  if (args.stdin) text = readBounded(0)
+  else if (args['paths-from'] !== undefined) {
     if (typeof args['paths-from'] !== 'string' || !args['paths-from']) throw new Refusal('--paths-from needs a file name')
-    const stat = fs.statSync(args['paths-from'])
-    if (stat.size > MAX_INPUT_BYTES) throw new Refusal(`changed paths exceed ${MAX_INPUT_BYTES} bytes`)
-    text = fs.readFileSync(args['paths-from'], 'utf8')
+    const fd = fs.openSync(args['paths-from'], 'r')
+    try {
+      text = readBounded(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
   }
   if (text === null) return null
   // One path per line, exactly: leading and trailing spaces are part of a file name.
@@ -163,9 +168,12 @@ function run(argv) {
         const trimmed = line.trim()
         const exists = (name) => fs.lstatSync(path.resolve(process.cwd(), name), { throwIfNoEntry: false }) !== undefined
         const chosen = trimmed !== line && trimmed && !exists(line) && exists(trimmed) ? trimmed : line
-        const file = canonical(path.resolve(process.cwd(), chosen))
-        if (!roots.some((root) => inside(canonical(root), file))) throw new Refusal('a changed path is outside the project')
-        changed.add(file)
+        const absolute = path.resolve(process.cwd(), chosen)
+        // Containment is judged where the path sits (its real folder plus its
+        // own name), so an in-repo symlink to elsewhere is still in the project.
+        const located = path.join(canonical(path.dirname(absolute)), path.basename(absolute))
+        if (!roots.some((root) => inside(canonical(root), located))) throw new Refusal('a changed path is outside the project')
+        changed.add(canonical(absolute))
       }
     } else changed = changedFromWorkingTree([...new Set(roots)])
     const result = { ...base, changed: { source: input ? 'input' : 'working-tree', count: changed.size } }
@@ -199,8 +207,9 @@ function run(argv) {
     }
     result.checks.graph = 'ran'
     if (!graph.errors.length) {
+      // One finding, however many records it spans; shown if any of them changed.
       for (const finding of inspectGraphStructure(graph)) {
-        for (const id of finding.nodes) add({ severity: 'warning', code: finding.code, message: finding.message, node: id, path: null }, withSidecar(at(nodePath.get(id))), { anchored: true })
+        add({ severity: 'warning', code: finding.code, message: finding.message, node: finding.nodes[0] ?? null, path: null }, finding.nodes.flatMap((id) => withSidecar(at(nodePath.get(id)))), { anchored: true })
       }
       result.checks.structure = 'ran'
     } else result.checks.structure = 'skipped-graph-invalid'

@@ -246,3 +246,26 @@ test('an error caused by editing a sidecar is shown when the sidecar is the chan
   assert.ok(report.findings.some((f) => f.code === 'graph-invalid' && /unknown property/.test(f.message)), JSON.stringify(report))
   assert.equal(result(cli(w.dir, ['check', '--changed', '--json'])).findings.some((f) => f.code === 'graph-invalid'), true, 'also when the changed set is derived')
 })
+
+test('a cycle is one finding however many records it spans, a FIFO input is bounded, and an in-repo symlink is in the project', { skip: process.platform === 'win32' }, t => {
+  const w = workspace(t)
+  const forecast = path.join(w.dir, 'records/forecast.md')
+  const inspection = path.join(w.dir, 'records/inspection.md')
+  // forecast depends on inspection, and inspection (which already has relations) on forecast.
+  fs.writeFileSync(forecast, fs.readFileSync(forecast, 'utf8').replace('status: "active"', 'status: "active"\n  relations:\n    depends_on:\n      - "loan:inspection"'))
+  fs.writeFileSync(inspection, fs.readFileSync(inspection, 'utf8').replace('  relations:\n', '  relations:\n    depends_on:\n      - "loan:repair-forecast"\n'))
+  const cycle = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/forecast.md\n' }))
+  assert.equal(cycle.findings.filter((f) => f.code === 'relation-cycle').length, 1, JSON.stringify(cycle))
+  assert.equal(cycle.omitted.codes.includes('relation-cycle'), false, 'the shown cycle is not also counted as hidden')
+
+  const fifo = path.join(w.temporary, 'paths.fifo')
+  assert.equal(spawnSync('mkfifo', [fifo]).status, 0)
+  const writer = spawnSync('/bin/sh', ['-c', `(head -c 1100000 /dev/zero | tr '\\0' 'a' > "${fifo}") & "${process.execPath}" "${bin}" check --changed --json --paths-from "${fifo}"; wait`], { cwd: w.dir, encoding: 'utf8' })
+  const refused = JSON.parse(writer.stdout)
+  assert.equal(refused.verdict, 'refused')
+  assert.match(refused.refusal, /exceed/)
+
+  fs.symlinkSync('/etc/hostname', path.join(w.dir, 'records/link'))
+  const linked = cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/link\n' })
+  assert.notEqual(linked.status, 2, linked.stdout)
+})

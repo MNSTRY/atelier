@@ -453,7 +453,9 @@ was settled by putting the label on standard error.
   check`; `atelier boundary check` and the pre-commit hook (wired through the
   command layer, because the boundary core may not import knowledge modules);
   the standard-error label for `knowledge context` and `evaluate`; and the
-  staged "rules changed" and "constraints removed" warnings. Not yet
+  staged "rules changed" and "constraints removed" warnings, and the staged
+  "rules unstaged" error when a rule file differs from the index (or the plan
+  is untracked while the constraints are tracked). Not yet
   implemented: the pre-push check, the Knowledge Health profile, registering
   the plan schema in the compatibility corpus, and an example constraints file
   in the `knowledge-workspace` template (template files are digest-pinned, so
@@ -464,7 +466,8 @@ was settled by putting the label on standard error.
   instruction. Working-tree mode judges a temporary copy of the index whose
   new blobs go to a temporary object directory that reads the repository's
   store as an alternate, with optional locks and lazy fetching off, so the
-  real index, object store and network are untouched; everything temporary is
+  real index, object store and network are untouched (Git may refresh the
+  timestamp of an existing object or shared index it reads); everything temporary is
   removed on completion, on a throw, or at normal process exit, and what a run
   killed by a signal leaves is removed by a later run once it is an hour old
   and its owner process is gone. Deviations:

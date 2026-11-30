@@ -55,7 +55,9 @@ A boundary policy that exists but cannot be read is reported as
 `boundary-policy-invalid` with `checks.boundary` set to `invalid`, never as
 `not-configured`.
 
-The check writes nothing to the project. Git runs without optional locks, so
+The check adds or changes no file in the project or its `.git` folder (Git may
+refresh the timestamp of an existing object or shared index it reads, as it
+does for any read). Git runs without optional locks, so
 it never refreshes or locks the real index while a commit is in progress, and
 never fetches missing objects. The boundary part judges a temporary copy of
 the index in the operating system's temporary folder, with its own object
@@ -87,5 +89,9 @@ unsupported: the command and the skill instruction still apply.
 
 ## Cost
 
-The command builds the graph more than once per run. On large workspaces, run
-it once per task rather than after every single edit.
+The command builds the graph more than once per run, and when a boundary
+policy is configured it also hashes every tracked, changed and untracked
+non-ignored file into a temporary object directory. On large workspaces, run
+it once per task rather than after every single edit. Git clean filters (for
+example Git LFS) run as they would for `git add`, and may write to their own
+stores.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -857,6 +858,44 @@ test('working-tree mode removes temp state a killed run left, and only that', ()
   } finally {
     for (const dir of [abandoned, recent, live, unowned]) fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('working-tree mode reads new and modified binary files from its temporary object store', () => {
+  const { project: cfg, policy, privateRepo } = makeWorkspace()
+  writeDoc(privateRepo, 'doc.md', 'mnstry-private-author:doc', 'private')
+  fs.writeFileSync(path.join(privateRepo, 'tracked.bin'), Buffer.from([0, 1, 2, 3, 0, 255]))
+  git(privateRepo, ['add', '-A'])
+  git(privateRepo, ['commit', '-m', 'seed'])
+  fs.writeFileSync(path.join(privateRepo, 'pic.bin'), Buffer.from([0, 9, 8, 7, 0, 1]))
+  fs.writeFileSync(path.join(privateRepo, 'tracked.bin'), Buffer.from([0, 4, 5, 6, 0, 254]))
+  const report = checkBoundaryPolicy({ project: cfg, policy, actor: 'author', workingTree: true })
+  const incomplete = report.findings.filter((item) => item.code === 'content-scan-incomplete' || /could not be read/.test(item.message ?? ''))
+  assert.deepEqual(incomplete.map((item) => item.message), [])
+})
+
+test('working-tree mode adds and changes no file in .git, even under a split index', () => {
+  const { project: cfg, policy, privateRepo } = makeWorkspace()
+  git(privateRepo, ['config', 'core.splitIndex', 'true'])
+  writeDoc(privateRepo, 'doc.md', 'mnstry-private-author:doc', 'private')
+  git(privateRepo, ['add', '-A'])
+  git(privateRepo, ['commit', '-m', 'seed'])
+  writeDoc(privateRepo, 'draft.md', 'mnstry-private-author:draft', 'private')
+  const listing = () => {
+    const out = []
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) walk(full)
+        // Names and bytes: Git may refresh the timestamp of a shared index or object it reads.
+        else out.push(`${path.relative(privateRepo, full)} ${createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`)
+      }
+    }
+    walk(path.join(privateRepo, '.git'))
+    return out.sort()
+  }
+  const before = listing()
+  checkBoundaryPolicy({ project: cfg, policy, actor: 'author', workingTree: true })
+  assert.deepEqual(listing(), before)
 })
 
 test('working-tree mode skips git-ignored files', () => {
