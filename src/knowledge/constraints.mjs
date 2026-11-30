@@ -302,8 +302,8 @@ function unstagedRuleFiles(project, gitExecutable, env) {
  *
  * Opt-in: with no constraints document beside the project config, the result
  * is [] (apart from a staged deletion of one, which is reported). A violated,
- * stale or invalid document, or one with no readable plan, is an error. A
- * graph error is left to the gate's own graph checks. With `staged`, a staged
+ * stale or invalid document, one with no readable plan, or one that could not
+ * be evaluated because the graph has errors, is an error. With `staged`, a staged
  * change to the constraints document or the plan is a warning, so a change
  * that clears a violation by editing the rule is visible to the reviewer,
  * and a tracked rule file whose working-tree copy differs from the index is an
@@ -354,7 +354,12 @@ export function knowledgeConstraintFindings(project, { staged = false, gitExecut
   }
   const graph = buildCanonicalGraph(project)
   const report = inspectKnowledgeConstraints({ plan: source.plan, planSha256: source.sha256, constraints: bound.constraints, graph })
-  if (report.status === 'unevaluated' || report.ok) return findings
+  if (report.ok) return findings
+  // Never left to the gate's own graph check: --staged-only turns that off.
+  if (report.status === 'unevaluated') {
+    findings.push({ severity: 'error', code: 'knowledge-constraints-unevaluated', path: DEFAULT_CONSTRAINTS_FILE, message: `${DEFAULT_CONSTRAINTS_FILE}: the knowledge graph has errors, so the bound constraints could not be evaluated` })
+    return findings
+  }
   if (report.status !== 'violated') {
     for (const message of report.errors) findings.push({ severity: 'error', code: `knowledge-constraints-${report.status}`, path: DEFAULT_CONSTRAINTS_FILE, message: `${DEFAULT_CONSTRAINTS_FILE}: ${message}` })
     return findings

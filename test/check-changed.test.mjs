@@ -204,6 +204,7 @@ test('errors caused by the changed file are shown: duplicate ids, a re-bound pla
   fs.copyFileSync(path.join(w.dir, 'records/forecast.md'), copy)
   const duplicate = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/copy.md\n' }))
   assert.ok(duplicate.findings.some((f) => f.code === 'graph-invalid' && /duplicate kg\.id/.test(f.message)), JSON.stringify(duplicate))
+  assert.doesNotMatch(JSON.stringify(duplicate.findings), /forecast\.md/, 'the unchanged counterpart is never named')
   fs.rmSync(copy)
 
   // Editing only the plan makes the constraints stale; the plan edit is the cause.
@@ -257,6 +258,7 @@ test('a cycle is one finding however many records it spans, a FIFO input is boun
   const cycle = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/forecast.md\n' }))
   assert.equal(cycle.findings.filter((f) => f.code === 'relation-cycle').length, 1, JSON.stringify(cycle))
   assert.equal(cycle.omitted.codes.includes('relation-cycle'), false, 'the shown cycle is not also counted as hidden')
+  assert.doesNotMatch(JSON.stringify(cycle.findings), /loan:inspection/, 'an unchanged member record is never named')
 
   const fifo = path.join(w.temporary, 'paths.fifo')
   assert.equal(spawnSync('mkfifo', [fifo]).status, 0)

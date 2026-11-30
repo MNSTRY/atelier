@@ -188,28 +188,42 @@ function run(argv) {
     // that is about no file at all (a broken policy, an unreadable repo) is
     // always shown. One that is about a record or file this check cannot
     // place (an external repo, an unrecognised path) is counted, never shown.
-    const add = (item, files = [], { anchored = false } = {}) => {
-      const located = [files].flat().filter((file) => file && file.absolute).map((file) => ({ display: file.display ?? null, absolute: canonical(file.absolute) }))
-      all.push({ ...item, files: located, anchored: anchored || located.length > 0 })
+    // A finding about several records whose members did not all change gets a
+    // message naming only the changed ones (partialMessage), so it never
+    // carries an unchanged file's path or a record id outside the changed set.
+    const add = (item, files = [], { anchored = false, partialMessage = null } = {}) => {
+      const located = [files].flat().filter((file) => file && file.absolute)
+        .map((file) => ({ display: file.display ?? null, absolute: canonical(file.absolute), group: file.group ?? file.display ?? file.absolute, node: file.node ?? null }))
+      all.push({ ...item, files: located, anchored: anchored || located.length > 0, partialMessage })
     }
-    const at = (absolute, display = null) => (absolute ? { absolute, display } : null)
+    const at = (absolute, display = null, node = null) => (absolute ? { absolute, display, node, group: node ?? display ?? absolute } : null)
     // A non-Markdown record is described by its sidecar (<file>.kg.json), so a
     // finding about the record is also about the sidecar that may have caused it.
     const withSidecar = (file) => (file && !/\.md$/i.test(file.absolute) && !/\.kg\.json$/i.test(file.absolute)
-      ? [file, { absolute: `${file.absolute}.kg.json`, display: file.display ? `${file.display}.kg.json` : null }]
+      ? [file, { ...file, absolute: `${file.absolute}.kg.json`, display: file.display ? `${file.display}.kg.json` : null }]
       : [file])
     const graph = buildGraph(project)
     const nodePath = new Map(graph.nodes.map((node) => [node.id, repoByName.get(node.repo) ? path.join(repoByName.get(node.repo).path, node.path) : null]))
     for (const message of graph.errors) {
       const named = graphErrorPaths(message, repoByName)
       const anchored = /^duplicate kg\.id /.test(message) || /^[^/:\s]+\/[^:]+:/.test(message)
-      add({ severity: 'error', code: 'graph-invalid', message, path: named[0]?.display ?? null }, named.flatMap(withSidecar), { anchored })
+      const duplicateId = /^duplicate kg\.id "(.*?)" in /.exec(message)?.[1]
+      add({ severity: 'error', code: 'graph-invalid', message, path: named[0]?.display ?? null }, named.map((file) => ({ ...file, group: file.display })).flatMap(withSidecar), {
+        anchored,
+        partialMessage: duplicateId === undefined ? null : (touched) => `duplicate kg.id "${duplicateId}" in ${touched[0].display.replace(/\.kg\.json$/, '')} and in another record outside the changed set`,
+      })
     }
     result.checks.graph = 'ran'
     if (!graph.errors.length) {
       // One finding, however many records it spans; shown if any of them changed.
       for (const finding of inspectGraphStructure(graph)) {
-        add({ severity: 'warning', code: finding.code, message: finding.message, node: finding.nodes[0] ?? null, path: null }, finding.nodes.flatMap((id) => withSidecar(at(nodePath.get(id)))), { anchored: true })
+        add({ severity: 'warning', code: finding.code, message: finding.message, node: finding.nodes[0] ?? null, path: null }, finding.nodes.flatMap((id) => withSidecar(at(nodePath.get(id), null, id))), {
+          anchored: true,
+          partialMessage: (touched) => {
+            const ids = [...new Set(touched.map((file) => file.node))].sort()
+            return `${finding.code}: declared ${finding.predicate} relations involve ${finding.nodes.length} records, including ${ids.join(', ')}; the others are outside the changed set`
+          },
+        })
       }
       result.checks.structure = 'ran'
     } else result.checks.structure = 'skipped-graph-invalid'
@@ -250,9 +264,15 @@ function run(argv) {
     for (const item of all) {
       if (item.severity === 'error') result.counts.errors += 1
       else if (item.severity === 'warning') result.counts.warnings += 1
-      const touched = item.files.find((file) => changed.has(file.absolute))
+      const touchedFiles = item.files.filter((file) => changed.has(file.absolute))
+      const touched = touchedFiles[0]
       if (!item.anchored || touched) {
-        result.findings.push({ severity: item.severity, code: item.code, path: touched?.display ?? item.path ?? null, node: item.node ?? null, message: item.message == null ? null : redact(item.message) })
+        const groups = new Set(item.files.map((file) => file.group))
+        const touchedGroups = new Set(touchedFiles.map((file) => file.group))
+        const partial = touched && item.partialMessage && touchedGroups.size < groups.size
+        const message = partial ? item.partialMessage(touchedFiles) : item.message
+        const node = partial ? touchedFiles.find((file) => file.node)?.node ?? null : item.node ?? null
+        result.findings.push({ severity: item.severity, code: item.code, path: touched?.display ?? item.path ?? null, node, message: message == null ? null : redact(message) })
       } else if (item.severity === 'error' || item.severity === 'warning') {
         result.omitted.outsideChangedSet += 1
         omittedCodes.add(item.code)

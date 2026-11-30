@@ -19,6 +19,10 @@ test('a root is relabelled where it ends, on POSIX and Windows paths, and never 
   for (const [input, expected] of cases) assert.equal(redact(input), expected, input)
 })
 
-test('roots that are a bare file-system root are ignored', () => {
-  assert.equal(pathRedactor([['/', 'x'], ['', 'y']])('/etc/hosts'), '/etc/hosts')
+test('roots that are a bare file-system root are ignored, and any other absolute path is masked', () => {
+  const redact = pathRedactor([['/', 'x'], ['', 'y'], ['/home/u/proj', '.']])
+  assert.equal(redact('/etc/hosts'), '<path>')
+  assert.equal(redact("read '/tmp/x/access.json': bad; see D:\\cfg\\a.json"), "read '<path>': bad; see <path>")
+  assert.equal(redact('records/a.md and ./records/b.md and ~/c and https://example.invalid/x'), 'records/a.md and ./records/b.md and ~/c and https://example.invalid/x')
+  assert.equal(redact('/home/u/proj/records/a.md'), './records/a.md')
 })

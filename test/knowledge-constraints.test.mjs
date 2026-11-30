@@ -384,6 +384,14 @@ test('with --staged, an untracked plan is flagged when the constraints are track
   assert.ok(!knowledgeConstraintFindings(draft.project, { staged: true }).some((f) => f.code === 'knowledge-rules-unstaged'), 'a local draft only makes the gate stricter than CI')
 })
 
+test('bound constraints that cannot be evaluated because the graph has errors are an error of their own', t => {
+  const w = gitWorkspace(t)
+  w.write(closed())
+  const forecast = path.join(w.dir, 'records/forecast.md')
+  fs.writeFileSync(forecast, fs.readFileSync(forecast, 'utf8').replace('status: "active"', 'status: "not-a-status"'))
+  assert.ok(knowledgeConstraintFindings(w.project).some((f) => f.severity === 'error' && f.code === 'knowledge-constraints-unevaluated'))
+})
+
 test('gate findings refuse a malformed, stale or plan-less constraints document', t => {
   const w = gitWorkspace(t)
   fs.writeFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), '{not json')
