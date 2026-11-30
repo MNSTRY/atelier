@@ -60,7 +60,8 @@ it never refreshes or locks the real index while a commit is in progress, and
 never fetches missing objects. The boundary part judges a temporary copy of
 the index in the operating system's temporary folder, with its own object
 directory, and removes it when it finishes. A run killed by a signal cannot
-clean up; the next run removes what it left. Shown messages have this
+clean up; a later run removes what it left once it is an hour old and its
+process is gone. Shown messages have this
 machine's absolute paths replaced by the project and repo names.
 
 ## Wiring it into a harness

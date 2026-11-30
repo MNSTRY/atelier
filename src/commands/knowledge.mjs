@@ -102,7 +102,8 @@ else try {
         bound = readKnowledgeConstraints(project, args.constraints ?? null)
       } catch (error) {
         if (args.constraints !== undefined && error?.code === 'ENOENT') throw error
-        unreadable = `${args.constraints ?? DEFAULT_CONSTRAINTS_FILE}: ${error.message}`
+        // A file-system error message carries the absolute path; report its code.
+        unreadable = `${args.constraints ?? DEFAULT_CONSTRAINTS_FILE}: ${error?.code ? `cannot be read (${error.code})` : error.message}`
       }
       if (bound || unreadable) {
         console.error(

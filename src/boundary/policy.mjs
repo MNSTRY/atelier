@@ -450,11 +450,18 @@ function stagedTargets(project, hookIndex, gitExecutable = 'git') {
 
 const WORKING_TREE_PREFIX = 'atelier-working-tree-index-'
 const WORKING_TREE_OWNER = 'owner.pid'
+const WORKING_TREE_NAME = /^atelier-working-tree-index-[A-Za-z0-9]{6}$/
+// A directory is only treated as abandoned once its owner file is this old, so
+// a run in another PID namespace sharing this temporary folder (a container
+// with /tmp mounted in) is never removed mid-check.
+const WORKING_TREE_ABANDON_MS = 60 * 60 * 1000
 
 // A run killed by a signal cannot clean up after itself. The next run removes
 // what such runs left: only directories with this prefix that this user owns,
-// that carry an owner file, and whose owner process no longer exists. Nothing
-// else in the temporary folder is touched.
+// that have the exact mkdtemp name shape, carry a well-formed owner file at
+// least an hour old, and whose owner process no longer exists. Nothing else in
+// the temporary folder is touched. A run killed before writing its owner file,
+// or left by an older version, is never removed.
 function removeAbandonedWorkingTreeIndexes() {
   const temporary = os.tmpdir()
   let names
@@ -465,15 +472,17 @@ function removeAbandonedWorkingTreeIndexes() {
   }
   const uid = typeof process.getuid === 'function' ? process.getuid() : null
   for (const name of names) {
-    if (!name.startsWith(WORKING_TREE_PREFIX)) continue
+    if (!WORKING_TREE_NAME.test(name)) continue
     const dir = path.join(temporary, name)
     try {
       const stat = fs.lstatSync(dir)
       if (!stat.isDirectory() || (uid !== null && stat.uid !== uid)) continue
       const owner = fs.lstatSync(path.join(dir, WORKING_TREE_OWNER))
-      if (!owner.isFile()) continue
-      const pid = Number(fs.readFileSync(path.join(dir, WORKING_TREE_OWNER), 'utf8'))
-      if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) continue
+      if (!owner.isFile() || Date.now() - owner.mtimeMs < WORKING_TREE_ABANDON_MS) continue
+      const text = fs.readFileSync(path.join(dir, WORKING_TREE_OWNER), 'utf8')
+      if (!/^[1-9][0-9]{0,9}\n$/.test(text)) continue
+      const pid = Number(text)
+      if (pid === process.pid) continue
       try {
         process.kill(pid, 0)
         continue // still running

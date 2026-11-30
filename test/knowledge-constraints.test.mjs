@@ -358,6 +358,19 @@ test('with --staged, a rule file that differs from the index is an error, and in
   }
 })
 
+test('with --staged, a CRLF rule file under core.autocrlf is not reported as unstaged', t => {
+  const w = gitWorkspace(t)
+  w.write(closed())
+  const file = path.join(w.dir, DEFAULT_CONSTRAINTS_FILE)
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\n/g, '\r\n'))
+  git(w.dir, ['add', DEFAULT_CONSTRAINTS_FILE])
+  git(w.dir, ['commit', '-qm', 'crlf constraints'])
+  git(w.dir, ['config', 'core.autocrlf', 'true'])
+  const future = new Date(Date.now() + 60_000)
+  fs.utimesSync(file, future, future)
+  assert.ok(!knowledgeConstraintFindings(w.project, { staged: true }).some((f) => f.code === 'knowledge-rules-unstaged'))
+})
+
 test('gate findings refuse a malformed, stale or plan-less constraints document', t => {
   const w = gitWorkspace(t)
   fs.writeFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), '{not json')

@@ -174,7 +174,8 @@ function run(argv) {
       .flatMap(([from, to]) => [[path.resolve(from), to], [canonical(from), to]])
       .filter(([from]) => from && from !== path.sep)
       .sort((a, b) => b[0].length - a[0].length)
-    const redact = (message) => labels.reduce((text, [from, to]) => text.split(from).join(to), String(message))
+    const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const redact = (message) => labels.reduce((text, [from, to]) => text.replace(new RegExp(`${escape(from)}(?=$|[\\/\\s'"\`:,;)\\]])`, 'g'), to), String(message))
     const repoByName = new Map(repos.map((repo) => [repo.name, repo]))
     const all = []
     // A finding is shown when a file it is about is in the changed set. One
@@ -186,17 +187,22 @@ function run(argv) {
       all.push({ ...item, files: located, anchored: anchored || located.length > 0 })
     }
     const at = (absolute, display = null) => (absolute ? { absolute, display } : null)
+    // A non-Markdown record is described by its sidecar (<file>.kg.json), so a
+    // finding about the record is also about the sidecar that may have caused it.
+    const withSidecar = (file) => (file && !/\.md$/i.test(file.absolute) && !/\.kg\.json$/i.test(file.absolute)
+      ? [file, { absolute: `${file.absolute}.kg.json`, display: file.display ? `${file.display}.kg.json` : null }]
+      : [file])
     const graph = buildGraph(project)
     const nodePath = new Map(graph.nodes.map((node) => [node.id, repoByName.get(node.repo) ? path.join(repoByName.get(node.repo).path, node.path) : null]))
     for (const message of graph.errors) {
       const named = graphErrorPaths(message, repoByName)
       const anchored = /^duplicate kg\.id /.test(message) || /^[^/:\s]+\/[^:]+:/.test(message)
-      add({ severity: 'error', code: 'graph-invalid', message, path: named[0]?.display ?? null }, named, { anchored })
+      add({ severity: 'error', code: 'graph-invalid', message, path: named[0]?.display ?? null }, named.flatMap(withSidecar), { anchored })
     }
     result.checks.graph = 'ran'
     if (!graph.errors.length) {
       for (const finding of inspectGraphStructure(graph)) {
-        for (const id of finding.nodes) add({ severity: 'warning', code: finding.code, message: finding.message, node: id, path: null }, at(nodePath.get(id)), { anchored: true })
+        for (const id of finding.nodes) add({ severity: 'warning', code: finding.code, message: finding.message, node: id, path: null }, withSidecar(at(nodePath.get(id))), { anchored: true })
       }
       result.checks.structure = 'ran'
     } else result.checks.structure = 'skipped-graph-invalid'
@@ -205,7 +211,7 @@ function run(argv) {
     result.checks.constraints = constraints.length || present(path.join(project.configDir, DEFAULT_CONSTRAINTS_FILE)) ? 'ran' : 'not-configured'
     for (const finding of constraints) {
       const files = RULE_PAIR_CODES.has(finding.code) ? [DEFAULT_CONSTRAINTS_FILE, DEFAULT_PLAN_FILE] : finding.path ? [finding.path] : []
-      const located = finding.node ? [at(nodePath.get(finding.node))] : files.map((file) => at(path.join(project.configDir, file), finding.path ?? file))
+      const located = finding.node ? withSidecar(at(nodePath.get(finding.node))) : files.map((file) => at(path.join(project.configDir, file), finding.path ?? file))
       add({ severity: finding.severity, code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ?? null }, located, { anchored: Boolean(finding.node || files.length) })
     }
 
@@ -220,7 +226,7 @@ function run(argv) {
         if (finding.code === 'knowledge-graph-invalid') continue // already reported above
         const repo = finding.repo ? repoByName.get(finding.repo) : null
         const absolute = repo && finding.path ? path.join(repo.path, finding.path) : null
-        add({ severity: finding.severity === 'error' ? 'error' : 'warning', code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ? `${finding.repo ?? ''}/${finding.path}` : null }, at(absolute), { anchored: Boolean(finding.path || finding.node) })
+        add({ severity: finding.severity === 'error' ? 'error' : 'warning', code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ? `${finding.repo ?? ''}/${finding.path}` : null }, withSidecar(at(absolute, finding.path ? `${finding.repo ?? ''}/${finding.path}` : null)), { anchored: Boolean(finding.path || finding.node) })
       }
       result.checks.boundary = 'ran'
     } else if (present(loaded.policyPath)) {

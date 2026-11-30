@@ -834,22 +834,28 @@ test('working-tree mode removes temp state a killed run left, and only that', ()
   git(privateRepo, ['add', 'doc.md'])
   git(privateRepo, ['commit', '-m', 'seed'])
   const finished = spawnSync(process.execPath, ['-e', ''])
-  const make = (owner) => {
+  const hoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
+  const make = (owner, { old = true } = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-working-tree-index-'))
-    if (owner !== null) fs.writeFileSync(path.join(dir, 'owner.pid'), `${owner}\n`)
+    if (owner !== null) {
+      fs.writeFileSync(path.join(dir, 'owner.pid'), `${owner}\n`)
+      if (old) fs.utimesSync(path.join(dir, 'owner.pid'), hoursAgo, hoursAgo)
+    }
     fs.writeFileSync(path.join(dir, 'index'), 'left behind')
     return dir
   }
   const abandoned = make(finished.pid)
+  const recent = make(finished.pid, { old: false })
   const live = make(process.ppid)
   const unowned = make(null)
   try {
     checkBoundaryPolicy({ project: cfg, policy, actor: 'author', workingTree: true })
-    assert.equal(fs.existsSync(abandoned), false, 'a dead owner\'s directory is removed')
+    assert.equal(fs.existsSync(abandoned), false, 'a dead owner\'s old directory is removed')
+    assert.equal(fs.existsSync(recent), true, 'a recent directory is kept: its owner may live in another PID namespace')
     assert.equal(fs.existsSync(live), true, 'a running owner\'s directory is kept')
     assert.equal(fs.existsSync(unowned), true, 'a directory without an owner file is never touched')
   } finally {
-    for (const dir of [abandoned, live, unowned]) fs.rmSync(dir, { recursive: true, force: true })
+    for (const dir of [abandoned, recent, live, unowned]) fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
