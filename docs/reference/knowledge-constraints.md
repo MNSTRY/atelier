@@ -106,14 +106,30 @@ standard error. The key is absent when nothing is bound.
 Violation codes: `unmapped-edge`, `untagged-endpoint`, `external-target`,
 `required-missing`, `limit-exceeded`, `exclusive-tags`. Output order is stable.
 
+## Where constraints are checked
+
+| Command | Behavior when a constraints document is bound |
+| --- | --- |
+| `atelier knowledge check` | Adds the `constraints` result and exits 1 unless it is `satisfied`. Accepts `--constraints FILE`. |
+| `atelier boundary check`, including the installed pre-commit hook | Adds each violation, and a stale, invalid or plan-less document, as an error finding, so the check fails. Uses `knowledge-constraints.json` and `knowledge-plan.json` beside the project config. |
+| `atelier knowledge context`, `atelier knowledge evaluate` | Print a notice on standard error when the constraints are not satisfied. Standard output and the exit code are unchanged: these tools are how you investigate a violation, so they are never blocked. |
+
+With `--staged`, `atelier boundary check` also warns when the change stages an
+edit to `knowledge-constraints.json` or `knowledge-plan.json`
+(`knowledge-rules-changed`), or deletes `knowledge-constraints.json`
+(`knowledge-constraints-removed`). A warning does not fail the check. It makes
+a change that clears a violation by editing the rule visible to whoever reviews
+it. A workspace with no constraints document gets no new findings, even when it
+edits its plan.
+
 ## What is not covered yet
 
-- Only `atelier knowledge check` evaluates constraints. `knowledge context`,
-  `knowledge evaluate`, `atelier boundary check` and the installed git hooks do
-  not, so run `knowledge check` in CI if a violation must block a merge.
-- The check does not detect that the constraints document or the plan was
-  edited in the same change that made a violation disappear. Review edits to
-  either file.
+- The pre-push hook (`atelier boundary push-check`) does not evaluate
+  constraints. Run `atelier knowledge check` in CI if a violation must block a
+  merge.
+- The boundary check evaluates the working tree, not the staged snapshot, as
+  the existing graph checks do.
+- There is no Knowledge Health profile for constraints.
 - Personal-workspace overlays are not evaluated.
 
 ## Programmatic use

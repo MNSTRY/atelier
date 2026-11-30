@@ -129,6 +129,28 @@ else try {
                   ? plan.budget.maxContextBytes
                   : Number(args['max-bytes']),
             })
+      // A bound constraints document labels this output and never blocks it
+      // (RFC-0001 decision 2). The label goes to stderr: the context packet
+      // measures its own bytes and is pinned by Knowledge Health.
+      try {
+        const bound = readKnowledgeConstraints(project)
+        if (bound) {
+          const report = inspectKnowledgeConstraints({
+            plan,
+            planSha256: sha256,
+            constraints: bound.constraints,
+            graph,
+          })
+          if (!report.ok)
+            console.error(
+              `notice: knowledge constraints ${report.status}${report.violations.length ? ` (${report.violations.length} violation(s))` : ''}; run atelier knowledge check`
+            )
+        }
+      } catch (error) {
+        console.error(
+          `notice: knowledge constraints could not be read: ${error.message}`
+        )
+      }
       process.stdout.write(encodeKnowledgeOutput(result))
       if (
         command === 'evaluate' &&

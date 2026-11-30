@@ -7,8 +7,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { validateJsonSchema } from '../export/atelier-export-contract.mjs'
+import { execFileSync } from 'node:child_process'
+import { buildCanonicalGraph } from '../graph/graph.mjs'
 import { openRegularFileNoFollow } from '../project/private-state.mjs'
 import { digest, validateKnowledgePlan } from './plan.mjs'
+import { readKnowledgePlan } from './workspace.mjs'
 
 export const KNOWLEDGE_CONSTRAINTS_SCHEMA = 'atelier-knowledge-constraints@v1'
 export const DEFAULT_CONSTRAINTS_FILE = 'knowledge-constraints.json'
@@ -63,7 +66,15 @@ export function validateKnowledgeConstraints(constraints, plan) {
  */
 export function readKnowledgeConstraints(project, name = null) {
   const file = path.resolve(project.configDir, name ?? DEFAULT_CONSTRAINTS_FILE)
-  if (name === null && !fs.existsSync(file)) return null
+  if (name === null) {
+    // lstat, not exists: a dangling symlink must refuse, not look like "not opted in".
+    try {
+      fs.lstatSync(file)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null
+      throw error
+    }
+  }
   const fd = openRegularFileNoFollow(file)
   try {
     if (fs.fstatSync(fd).size > MAX_BYTES) throw new Error(`knowledge constraints exceed ${MAX_BYTES} bytes`)
@@ -221,3 +232,81 @@ export function inspectKnowledgeConstraints({ plan, planSha256, constraints, gra
     || compare(a.record, b.record) || compare(a.target ?? '', b.target ?? ''))
   return result(violations.length ? 'violated' : 'satisfied', { violations, counts })
 }
+
+export const DEFAULT_PLAN_FILE = 'knowledge-plan.json'
+const RULE_FILES = [DEFAULT_CONSTRAINTS_FILE, DEFAULT_PLAN_FILE]
+
+// Staged changes to the rule files themselves, read from the git index of the
+// repository holding the project config. Returns [] outside a work tree.
+function stagedRuleChanges(project, gitExecutable) {
+  let out
+  try {
+    out = execFileSync(gitExecutable, ['-C', project.configDir, 'diff', '--cached', '--name-status', '--no-renames', '-z', '--relative', '--', ...RULE_FILES], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return []
+  }
+  const parts = out.split('\0').filter(Boolean)
+  const changes = []
+  for (let i = 0; i + 1 < parts.length; i += 2) changes.push({ status: parts[i], file: parts[i + 1] })
+  return changes
+}
+
+/**
+ * Findings for a boundary or CI gate, in the boundary finding shape.
+ *
+ * Opt-in: with no constraints document beside the project config, the result
+ * is [] (apart from a staged deletion of one, which is reported). A violated,
+ * stale or invalid document, or one with no readable plan, is an error. A
+ * graph error is left to the gate's own graph checks. With `staged`, a staged
+ * change to the constraints document or the plan is a warning, so a change
+ * that clears a violation by editing the rule is visible to the reviewer.
+ */
+export function knowledgeConstraintFindings(project, { staged = false, gitExecutable = 'git' } = {}) {
+  const changes = staged ? stagedRuleChanges(project, gitExecutable) : []
+  let bound
+  let readError = null
+  try {
+    bound = readKnowledgeConstraints(project)
+  } catch (error) {
+    readError = error
+  }
+  const touchesConstraints = changes.some((change) => change.file === DEFAULT_CONSTRAINTS_FILE)
+  // A workspace that has not opted in, and is not removing its constraints,
+  // gets nothing: editing an ordinary knowledge plan is not news here.
+  if (!bound && !readError && !touchesConstraints) return []
+  const findings = changes.map((change) => {
+    const removed = change.status === 'D' && change.file === DEFAULT_CONSTRAINTS_FILE
+    return {
+      severity: 'warning',
+      code: removed ? 'knowledge-constraints-removed' : 'knowledge-rules-changed',
+      path: change.file,
+      message: removed
+        ? `${change.file}: knowledge constraints are deleted in this change; their rules no longer apply`
+        : `${change.file}: knowledge rules change in this change; review the rule edit together with any violation it clears`,
+    }
+  })
+  if (readError) {
+    findings.push({ severity: 'error', code: 'knowledge-constraints-invalid', path: DEFAULT_CONSTRAINTS_FILE, message: `${DEFAULT_CONSTRAINTS_FILE}: ${readError.message}` })
+    return findings
+  }
+  if (!bound) return findings
+  let source
+  try {
+    source = readKnowledgePlan(project, DEFAULT_PLAN_FILE)
+  } catch (error) {
+    findings.push({ severity: 'error', code: 'knowledge-constraints-unbound', path: DEFAULT_PLAN_FILE, message: `${DEFAULT_CONSTRAINTS_FILE} needs a readable ${DEFAULT_PLAN_FILE}: ${error.message}` })
+    return findings
+  }
+  const graph = buildCanonicalGraph(project)
+  const report = inspectKnowledgeConstraints({ plan: source.plan, planSha256: source.sha256, constraints: bound.constraints, graph })
+  if (report.status === 'unevaluated' || report.ok) return findings
+  if (report.status !== 'violated') {
+    for (const message of report.errors) findings.push({ severity: 'error', code: `knowledge-constraints-${report.status}`, path: DEFAULT_CONSTRAINTS_FILE, message: `${DEFAULT_CONSTRAINTS_FILE}: ${message}` })
+    return findings
+  }
+  for (const violation of report.violations) {
+    findings.push({ severity: 'error', code: `knowledge-constraint-${violation.code}`, node: violation.record, message: violation.message, details: { constraint: violation.id ?? null, predicate: violation.predicate ?? null, target: violation.target ?? null } })
+  }
+  return findings
+}
+

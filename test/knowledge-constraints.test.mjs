@@ -12,6 +12,7 @@ import {
   CONSTRAINT_VIOLATION_CODES,
   DEFAULT_CONSTRAINTS_FILE,
   inspectKnowledgeConstraints,
+  knowledgeConstraintFindings,
   readKnowledgeConstraints,
   validateKnowledgeConstraints,
 } from '../src/knowledge/constraints.mjs'
@@ -264,5 +265,103 @@ test('a constraints symlink is not followed', { skip: process.platform === 'win3
   const w = workspace(t)
   w.write(closed(), 'real.json')
   fs.symlinkSync(path.join(w.dir, 'real.json'), path.join(w.dir, DEFAULT_CONSTRAINTS_FILE))
+  assert.notEqual(cli(w.dir, ['knowledge', 'check']).status, 0)
+})
+
+// Phase 2b: gate and label wiring.
+
+const git = (dir, args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' })
+function gitWorkspace(t) {
+  const w = workspace(t)
+  for (const args of [['init', '-q'], ['config', 'user.email', 'fixture@example.invalid'], ['config', 'user.name', 'Fixture'], ['add', '-A'], ['commit', '-qm', 'seed']]) {
+    const run = git(w.dir, args)
+    assert.equal(run.status, 0, run.stderr)
+  }
+  const project = resolveProjectConfig({ cwd: w.dir, argv: ['--project', path.join(w.dir, 'atelier.project.json')] })
+  return { ...w, project }
+}
+const breakTelescope = (dir) => {
+  const telescope = path.join(dir, 'records/telescope.md')
+  fs.writeFileSync(telescope, fs.readFileSync(telescope, 'utf8').replace('      - "loan:inspection"', '      - "loan:repair-forecast"'))
+}
+
+test('gate findings are empty for a workspace that has not opted in, even when its plan is staged', t => {
+  const w = gitWorkspace(t)
+  assert.deepEqual(knowledgeConstraintFindings(w.project), [])
+  const planFile = path.join(w.dir, 'knowledge-plan.json')
+  fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8').replace('Make supported', 'Make well supported'))
+  git(w.dir, ['add', 'knowledge-plan.json'])
+  assert.deepEqual(knowledgeConstraintFindings(w.project, { staged: true }), [])
+})
+
+test('gate findings report violations as errors and staged rule edits and deletions as warnings', t => {
+  const w = gitWorkspace(t)
+  w.write({ ...closed(), required: [{ id: 'equipment-needs-inspection', relation: 'loan-check', end: 'from', min: 1 }] })
+  assert.deepEqual(knowledgeConstraintFindings(w.project), [])
+  breakTelescope(w.dir)
+  const violated = knowledgeConstraintFindings(w.project)
+  assert.deepEqual(violated.map((f) => [f.severity, f.code]), [['error', 'knowledge-constraint-required-missing'], ['error', 'knowledge-constraint-unmapped-edge']])
+
+  git(w.dir, ['add', DEFAULT_CONSTRAINTS_FILE])
+  const staged = knowledgeConstraintFindings(w.project, { staged: true })
+  assert.deepEqual(staged.filter((f) => f.severity === 'warning').map((f) => [f.code, f.path]), [['knowledge-rules-changed', DEFAULT_CONSTRAINTS_FILE]])
+  git(w.dir, ['commit', '-qm', 'add constraints'])
+
+  git(w.dir, ['rm', '-q', DEFAULT_CONSTRAINTS_FILE])
+  const removed = knowledgeConstraintFindings(w.project, { staged: true })
+  assert.deepEqual(removed.map((f) => [f.severity, f.code]), [['warning', 'knowledge-constraints-removed']])
+})
+
+test('gate findings refuse a malformed, stale or plan-less constraints document', t => {
+  const w = gitWorkspace(t)
+  fs.writeFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), '{not json')
+  assert.deepEqual(knowledgeConstraintFindings(w.project).map((f) => f.code), ['knowledge-constraints-invalid'])
+  w.write(closed())
+  const planFile = path.join(w.dir, 'knowledge-plan.json')
+  fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8').replace('Make supported', 'Make well supported'))
+  assert.deepEqual(knowledgeConstraintFindings(w.project).map((f) => f.code), ['knowledge-constraints-stale'])
+  fs.rmSync(planFile)
+  assert.deepEqual(knowledgeConstraintFindings(w.project).map((f) => f.code), ['knowledge-constraints-unbound'])
+})
+
+test('atelier boundary check output is unchanged without constraints and carries their findings with them', t => {
+  const w = gitWorkspace(t)
+  const direct = spawnSync(process.execPath, ['--input-type=module', '-e', `import { runBoundaryCheckCommand } from ${JSON.stringify(path.join(root, 'src/boundary/policy.mjs'))}; runBoundaryCheckCommand(['--json'])`], { cwd: w.dir, encoding: 'utf8' })
+  const viaCli = cli(w.dir, ['boundary', 'check', '--json'])
+  assert.equal(viaCli.stdout, direct.stdout)
+  assert.equal(viaCli.status, direct.status)
+
+  w.write(closed())
+  breakTelescope(w.dir)
+  const blocked = cli(w.dir, ['boundary', 'check', '--json'])
+  assert.equal(blocked.status, 1)
+  const report = JSON.parse(blocked.stdout)
+  assert.equal(report.ok, false)
+  assert.ok(report.errors.some((f) => f.code === 'knowledge-constraint-unmapped-edge'))
+  assert.ok(report.findings.some((f) => f.code === 'knowledge-constraint-unmapped-edge' && f.node === 'loan:blue-telescope'))
+})
+
+test('a bound, violated constraints document labels context and evaluate on stderr without blocking or changing stdout', t => {
+  const w = workspace(t)
+  breakTelescope(w.dir)
+  const question = 'Can the blue telescope be loaned this week?'
+  const before = cli(w.dir, ['knowledge', 'context', '--question', question])
+  const evalBefore = cli(w.dir, ['knowledge', 'evaluate'])
+  w.write(closed())
+  const after = cli(w.dir, ['knowledge', 'context', '--question', question])
+  assert.equal(after.status, before.status)
+  assert.equal(after.stdout, before.stdout)
+  assert.equal(Buffer.byteLength(after.stdout), JSON.parse(after.stdout).budget.payloadBytes)
+  assert.match(after.stderr, /notice: knowledge constraints violated \(1 violation\(s\)\); run atelier knowledge check/)
+  assert.doesNotMatch(before.stderr, /knowledge constraints/)
+  const evalAfter = cli(w.dir, ['knowledge', 'evaluate'])
+  assert.equal(evalAfter.status, evalBefore.status)
+  assert.equal(evalAfter.stdout, evalBefore.stdout)
+  assert.match(evalAfter.stderr, /notice: knowledge constraints violated/)
+})
+
+test('a dangling constraints symlink refuses instead of reading as not opted in', { skip: process.platform === 'win32' }, t => {
+  const w = workspace(t)
+  fs.symlinkSync(path.join(w.dir, 'missing.json'), path.join(w.dir, DEFAULT_CONSTRAINTS_FILE))
   assert.notEqual(cli(w.dir, ['knowledge', 'check']).status, 0)
 })

@@ -855,7 +855,10 @@ export function checkBoundaryPolicy({ project, policy, staged = false, stagedOnl
   }
 }
 
-export function runBoundaryCheckCommand(argv = process.argv.slice(2)) {
+// extraFindings lets a command layer add findings from areas this core module
+// may not import (for example opt-in knowledge constraints). Each is a finding
+// object; an error-severity one fails the check.
+export function runBoundaryCheckCommand(argv = process.argv.slice(2), { extraFindings = [] } = {}) {
   const args = parseArgs(argv)
   const staged = Boolean(args.staged)
   const stagedOnly = Boolean(args['staged-only'])
@@ -871,6 +874,18 @@ export function runBoundaryCheckCommand(argv = process.argv.slice(2)) {
     ? checkBoundaryPolicy({ project, policy: loaded.policy, staged, stagedOnly, actor: firstString(args.actor), delegations: sidecar.document, ownerKeys, hookIndex: staged ? hookIndexFromEnvironment() : null })
     : { ok: false, mode: null, schema: BOUNDARY_POLICY_SCHEMA, graphCounts: null, findings: missingFindings, errors: missingFindings, warnings: [] }
   if (sidecarFindings.length) report = { ...report, ok: false, findings: [...sidecarFindings, ...report.findings], errors: [...sidecarFindings, ...report.errors] }
+  const extra = (Array.isArray(extraFindings) ? extraFindings : []).map((item) => finding(item))
+  if (extra.length) {
+    const extraErrors = extra.filter((item) => item.severity === 'error')
+    const extraWarnings = extra.filter((item) => item.severity !== 'error')
+    report = {
+      ...report,
+      ok: report.ok && extraErrors.length === 0,
+      findings: [...report.findings, ...extra],
+      errors: [...(report.errors ?? []), ...extraErrors],
+      warnings: [...(report.warnings ?? []), ...extraWarnings],
+    }
+  }
 
   if (json) {
     console.log(JSON.stringify(report, null, 2))

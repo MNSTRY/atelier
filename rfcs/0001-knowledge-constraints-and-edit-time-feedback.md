@@ -189,8 +189,10 @@ so narrowing scope is visible.
 
 - `atelier knowledge check`: violations are errors, exit code 1.
 - `atelier knowledge context` and `evaluate`: when a constraints file is
-  bound and violated, the packet carries `constraints: "violated"` beside the
-  existing fields. Retrieval still runs; it is labelled, not blocked. Blocking
+  bound and not satisfied, the command prints a notice on standard error.
+  Standard output and the exit code are unchanged. The label is not a packet
+  field because the context packet measures its own bytes against its budget
+  and is pinned by Knowledge Health; a field would need a packet v2. Blocking
   retrieval on a constraint failure would turn a diagnostic tool into an
   outage.
 - `atelier boundary check`: runs the constraints check when the workspace has
@@ -439,18 +441,19 @@ starter:**
 
 ## Open questions
 
-1. Is the `knowledge context` output a closed contract? The constraints label
-   must be added in a way that does not widen it. Confirm before Phase 2 is
-   built.
+None at present. The question whether the context packet could carry a label
+was settled by putting the label on standard error.
 
 ## Implementation status
 
 - **Phase 1:** implemented.
-- **Phase 2:** the contract, the validator and `atelier knowledge check` are
-  implemented. Not yet implemented: the `knowledge context` and `evaluate`
-  label, the `atelier boundary check` call, the Knowledge Health profile, the
-  "rule changed in this change" finding, registering the plan schema in the
-  compatibility corpus, and an example constraints file in the
-  `knowledge-workspace` template (template files are digest-pinned, so that
-  needs the template upgrade path).
+- **Phase 2:** implemented: the contract and validator; `atelier knowledge
+  check`; `atelier boundary check` and the pre-commit hook (wired through the
+  command layer, because the boundary core may not import knowledge modules);
+  the standard-error label for `knowledge context` and `evaluate`; and the
+  staged "rules changed" and "constraints removed" warnings. Not yet
+  implemented: the pre-push check, the Knowledge Health profile, registering
+  the plan schema in the compatibility corpus, and an example constraints file
+  in the `knowledge-workspace` template (template files are digest-pinned, so
+  that needs the template upgrade path).
 - **Phases 3 and 4:** not started.
