@@ -4,12 +4,13 @@
 // artifacts and never uses the network. It reports; the git hooks and CI stay
 // the enforcement authority. Output is atelier-check-result@v1.
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { buildGraph } from '../graph/graph.mjs'
 import { inspectGraphStructure } from '../graph/structure.mjs'
 import { checkBoundaryPolicy, loadBoundaryPolicy } from '../boundary/policy.mjs'
-import { knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
+import { DEFAULT_CONSTRAINTS_FILE, DEFAULT_PLAN_FILE, knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
 import { commandProject, firstString, parseArgs } from '../project/config.mjs'
 import { sanitizedGitEnvironment } from '../runtime/git-adapter.mjs'
 
@@ -19,6 +20,11 @@ const MAX_PATHS = 10000
 const AUTHORITY = 'Feedback after a write. It cannot undo one. The git hooks and CI remain the enforcement authority.'
 // Attribution is a commit-time question; offline edit-time checks cannot settle it.
 const COMMIT_GATE_CODES = new Set(['actor-resolution-refused', 'private-domain-actor-unverified', 'private-domain-actor-mismatch', 'private-domain-delegated-operator'])
+// Git reads here take no optional locks (a status refresh would rewrite the
+// index and could collide with a concurrent commit) and never fetch lazily.
+const quietGitEnvironment = () => ({ ...sanitizedGitEnvironment(), GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' })
+// Findings that concern the rule files as a pair: either file's edit can cause them.
+const RULE_PAIR_CODES = new Set(['knowledge-constraints-stale', 'knowledge-constraints-unbound'])
 
 class Refusal extends Error {}
 
@@ -27,7 +33,7 @@ function emit(result, json) {
   else {
     console.log(`[check] ${result.verdict} · ${result.counts.errors} errors · ${result.counts.warnings} warnings · ${result.changed.count} changed`)
     for (const item of result.findings) console.log(`${item.severity} ${item.code}${item.path ? ` ${item.path}` : ''}${item.message ? `: ${item.message}` : ''}`)
-    if (result.omitted.outsideChangedSet) console.log(`${result.omitted.outsideChangedSet} finding(s) about files outside the changed set are counted, not shown`)
+    if (result.omitted.outsideChangedSet) console.log(`${result.omitted.outsideChangedSet} finding(s) about files outside the changed set are counted, not shown (${result.omitted.codes.join(', ')})`)
     if (result.refusal) console.log(`refused: ${result.refusal}`)
   }
   process.exitCode = result.verdict === 'refused' ? 2 : result.verdict === 'findings' && result.counts.errors ? 1 : 0
@@ -63,7 +69,8 @@ function readInput(args) {
     text = fs.readFileSync(args['paths-from'], 'utf8')
   }
   if (text === null) return null
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  // One path per line, exactly: leading and trailing spaces are part of a file name.
+  const lines = text.split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line)).filter((line) => line.length > 0)
   if (lines.length > MAX_PATHS) throw new Refusal(`more than ${MAX_PATHS} changed paths`)
   if (lines.some((line) => line.includes('\0'))) throw new Refusal('changed paths may not contain NUL')
   return lines
@@ -95,14 +102,39 @@ function changedFromWorkingTree(roots) {
   const changed = new Set()
   for (const root of roots) {
     if (!fs.existsSync(root)) continue
-    const top = spawnSync('git', ['-C', root, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', env: sanitizedGitEnvironment() })
+    const top = spawnSync('git', ['-C', root, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', env: quietGitEnvironment() })
     if (top.status !== 0) continue
     const topLevel = top.stdout.replace(/\r?\n$/, '')
-    const status = spawnSync('git', ['-C', root, 'status', '--porcelain=v1', '-z', '-uall', '--no-renames', '--', '.'], { encoding: 'utf8', env: sanitizedGitEnvironment(), maxBuffer: 64 * 1024 * 1024 })
+    const status = spawnSync('git', ['-C', root, 'status', '--porcelain=v1', '-z', '-uall', '--no-renames', '--', '.'], { encoding: 'utf8', env: quietGitEnvironment(), maxBuffer: 64 * 1024 * 1024 })
     if (status.status !== 0) throw new Refusal('a working tree could not be read')
     for (const entry of status.stdout.split('\0').filter(Boolean)) changed.add(canonical(path.join(topLevel, entry.slice(3))))
   }
   return changed
+}
+
+// Repo-qualified paths named in a graph error: the leading `repo/path:` of a
+// record error, or both sides of a duplicate id.
+function graphErrorPaths(message, repoByName) {
+  const named = []
+  const duplicate = /^duplicate kg\.id ".*?" in (.+)$/.exec(message)
+  if (duplicate) {
+    const rest = duplicate[1]
+    for (const name of repoByName.keys()) {
+      const at = rest.lastIndexOf(` and ${name}/`)
+      if (at > 0) {
+        named.push(rest.slice(0, at), rest.slice(at + 5))
+        break
+      }
+    }
+  } else {
+    const match = /^([^/:]+)\/([^:]+):/.exec(message)
+    if (match) named.push(`${match[1]}/${match[2]}`)
+  }
+  return named.flatMap((display) => {
+    const slash = display.indexOf('/')
+    const repo = slash > 0 ? repoByName.get(display.slice(0, slash)) : null
+    return repo ? [{ display, absolute: path.join(repo.path, display.slice(slash + 1)) }] : []
+  })
 }
 
 function run(argv) {
@@ -110,7 +142,7 @@ function run(argv) {
   const json = Boolean(args.json)
   const allowed = new Set(['_', 'changed', 'paths-from', 'stdin', 'json', 'project', 'project-config', 'repo-path', 'actor'])
   const base = { schema: CHECK_RESULT_SCHEMA, verdict: 'refused', changed: { source: null, count: 0 }, checks: {}, findings: [],
-    counts: { errors: 0, warnings: 0 }, omitted: { outsideChangedSet: 0, deferredToCommitGate: 0 }, authority: AUTHORITY }
+    counts: { errors: 0, warnings: 0 }, omitted: { outsideChangedSet: 0, deferredToCommitGate: 0, codes: [] }, authority: AUTHORITY }
   try {
     if (!args.changed || args._.length) throw new Refusal('usage: atelier check --changed [--paths-from FILE | --stdin] [--json]')
     if (Object.keys(args).some((key) => !allowed.has(key))) throw new Refusal('unknown option; see atelier check --help')
@@ -131,13 +163,13 @@ function run(argv) {
 
     const repoByName = new Map(repos.map((repo) => [repo.name, repo]))
     const all = []
-    const add = (item, absolute) => all.push({ ...item, absolute: absolute ? canonical(absolute) : null })
+    // A finding is about the files it names. One that names no file is always shown.
+    const add = (item, absolutes) => all.push({ ...item, absolutes: [absolutes].flat().filter(Boolean).map(canonical) })
     const graph = buildGraph(project)
     const nodePath = new Map(graph.nodes.map((node) => [node.id, repoByName.get(node.repo) ? path.join(repoByName.get(node.repo).path, node.path) : null]))
     for (const message of graph.errors) {
-      const match = /^([^/:]+)\/([^:]+):/.exec(message)
-      const absolute = match && repoByName.get(match[1]) ? path.join(repoByName.get(match[1]).path, match[2]) : null
-      add({ severity: 'error', code: 'graph-invalid', message, path: match ? `${match[1]}/${match[2]}` : null }, absolute)
+      const named = graphErrorPaths(message, repoByName)
+      add({ severity: 'error', code: 'graph-invalid', message, path: named[0]?.display ?? null }, named.map((item) => item.absolute))
     }
     result.checks.graph = 'ran'
     if (!graph.errors.length) {
@@ -148,10 +180,11 @@ function run(argv) {
     } else result.checks.structure = 'skipped-graph-invalid'
 
     const constraints = knowledgeConstraintFindings(project)
-    result.checks.constraints = constraints.length || fs.existsSync(path.join(project.configDir, 'knowledge-constraints.json')) ? 'ran' : 'not-configured'
+    result.checks.constraints = constraints.length || fs.existsSync(path.join(project.configDir, DEFAULT_CONSTRAINTS_FILE)) ? 'ran' : 'not-configured'
     for (const finding of constraints) {
-      const absolute = finding.node ? nodePath.get(finding.node) ?? null : finding.path ? path.join(project.configDir, finding.path) : null
-      add({ severity: finding.severity, code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ?? null }, absolute)
+      const files = RULE_PAIR_CODES.has(finding.code) ? [DEFAULT_CONSTRAINTS_FILE, DEFAULT_PLAN_FILE] : finding.path ? [finding.path] : []
+      const absolutes = finding.node ? [nodePath.get(finding.node)] : files.map((file) => path.join(project.configDir, file))
+      add({ severity: finding.severity, code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ?? null }, absolutes)
     }
 
     const loaded = loadBoundaryPolicy(project)
@@ -168,19 +201,28 @@ function run(argv) {
         add({ severity: finding.severity === 'error' ? 'error' : 'warning', code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ? `${finding.repo ?? ''}/${finding.path}` : null }, absolute)
       }
       result.checks.boundary = 'ran'
+    } else if (fs.existsSync(loaded.policyPath)) {
+      // Present but unreadable is not "not configured": the edit may have broken
+      // it. Always shown, because it switches off the whole boundary check.
+      result.checks.boundary = 'invalid'
+      add({ severity: 'error', code: 'boundary-policy-invalid', message: 'the boundary policy could not be read; the boundary check did not run', path: path.relative(project.configDir, loaded.policyPath).split(path.sep).join('/') }, null)
     } else result.checks.boundary = 'not-configured'
 
     // Every error counts toward the verdict, wherever it is: a clean committed
     // tree has none, so an error elsewhere was most likely caused by this edit.
     // Only findings about the changed set are shown; the rest are counted.
+    const omittedCodes = new Set()
     for (const item of all) {
       if (item.severity === 'error') result.counts.errors += 1
       else if (item.severity === 'warning') result.counts.warnings += 1
-      if (item.absolute && changed.has(item.absolute)) {
-        const { absolute, ...shown } = item
-        result.findings.push({ severity: shown.severity, code: shown.code, path: shown.path ?? null, node: shown.node ?? null, message: shown.message ?? null })
-      } else if (item.severity === 'error' || item.severity === 'warning') result.omitted.outsideChangedSet += 1
+      if (!item.absolutes.length || item.absolutes.some((file) => changed.has(file))) {
+        result.findings.push({ severity: item.severity, code: item.code, path: item.path ?? null, node: item.node ?? null, message: item.message ?? null })
+      } else if (item.severity === 'error' || item.severity === 'warning') {
+        result.omitted.outsideChangedSet += 1
+        omittedCodes.add(item.code)
+      }
     }
+    result.omitted.codes = [...omittedCodes].sort()
     result.findings.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'error' ? -1 : 1) || String(a.code).localeCompare(String(b.code)) || String(a.path).localeCompare(String(b.path)))
     result.verdict = result.counts.errors || result.counts.warnings ? 'findings' : 'ok'
     emit(result, json)
@@ -188,5 +230,8 @@ function run(argv) {
     emit({ ...base, refusal: error instanceof Refusal ? error.message : 'the check could not run' }, json)
   }
 }
+
+// An interrupted run still removes its temporary index (cleanup runs on exit).
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(128 + os.constants.signals[signal]))
 
 run(process.argv.slice(2))

@@ -42,11 +42,22 @@ shell. Any other input refuses.
 ## What the result shows
 
 Only findings about the changed set are shown, with their code, path or record
-id, and message. Findings about other files are counted in
-`omitted.outsideChangedSet` and never shown, because the result may be handed
-to a hosted model. An error anywhere still sets the exit code: a clean
-committed tree has none, so an error elsewhere was most likely caused by the
-change.
+id, and message. A finding that names no file, such as an unreadable boundary
+policy, is always shown. Findings about other files are counted in
+`omitted.outsideChangedSet`, with their codes in `omitted.codes`, and their
+files and messages are never shown, because the result may be handed to a
+hosted model. An error anywhere still sets the exit code: a clean committed
+tree has none, so an error elsewhere was most likely caused by the change.
+
+A boundary policy that exists but cannot be read is reported as
+`boundary-policy-invalid` with `checks.boundary` set to `invalid`, never as
+`not-configured`.
+
+The check writes nothing to the project. Git runs without optional locks, so
+it never refreshes or locks the real index while a commit is in progress, and
+never fetches missing objects. The boundary part judges a temporary copy of
+the index in the operating system's temporary folder, with its own object
+directory, and removes it when it finishes.
 
 ## Wiring it into a harness
 

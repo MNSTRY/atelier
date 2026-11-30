@@ -485,6 +485,17 @@ export function parsePushRefInput(text) {
     : { ok: true, kind: updates.length > 0 ? 'valid' : 'empty', updates, issues: [] }
 }
 
+// Extra Git environment registered for a temporary index (the working-tree
+// check of RFC-0001): a private object directory with the repository's store
+// as an alternate, so judging the working tree writes nothing into the
+// repository. Registered and released by the caller that owns the index.
+const INDEX_ENVIRONMENTS = new Map()
+
+export function registerIndexEnvironment(indexFile, env) {
+  INDEX_ENVIRONMENTS.set(indexFile, Object.freeze({ ...env }))
+  return () => INDEX_ENVIRONMENTS.delete(indexFile)
+}
+
 export function gitOutputResult(repoRoot, args, {
   encoding = 'utf8',
   gitExecutable = 'git',
@@ -496,7 +507,7 @@ export function gitOutputResult(repoRoot, args, {
   let result
   // A hook names the index being committed (`git commit -a` writes a temporary
   // one); every other variable from the caller's Git environment is dropped.
-  const env = indexFile ? { ...sanitizedGitEnvironment(), GIT_INDEX_FILE: indexFile } : sanitizedGitEnvironment()
+  const env = indexFile ? { ...sanitizedGitEnvironment(), GIT_INDEX_FILE: indexFile, ...(INDEX_ENVIRONMENTS.get(indexFile) ?? {}) } : sanitizedGitEnvironment()
   try {
     result = runner(gitExecutable, ['-C', repoRoot, ...args], { encoding, maxBuffer, env, ...(timeout === undefined ? {} : { timeout, killSignal: 'SIGKILL' }) })
   } catch (error) {

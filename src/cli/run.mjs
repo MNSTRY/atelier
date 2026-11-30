@@ -253,7 +253,7 @@ Ensures ignored local Atelier state exists, verifies ignore coverage, and record
 Reports project config, local overlay, and repo boundary readiness. --fix only repairs ignored local state.`,
     boundary: `Usage: ${c} boundary check|push-check|audit|install-hooks [--project ./atelier.project.json] [--staged] [--source=working-tree|head]
 
-check --staged judges the staged diff. check --working-tree judges every changed and untracked file through a temporary index and never touches the real one; it cannot be combined with --staged. --offline never resolves the actor over the network. push-check reads pre-push ref updates on stdin and judges only the pushed range. audit scans the working tree by default and reports without blocking; --source=head selects the committed snapshot.`,
+check --staged judges the staged diff. check --working-tree judges every changed and untracked file through a temporary index and object directory and never touches the real index or object store; it cannot be combined with --staged. --offline never resolves the actor over the network. push-check reads pre-push ref updates on stdin and judges only the pushed range. audit scans the working tree by default and reports without blocking; --source=head selects the committed snapshot.`,
     graph: `Usage: ${c} graph [--check | --validate] [--project ./atelier.project.json]
 
 Builds or checks the project knowledge graph from tracked sources plus ignored local path bindings. --validate builds in memory, writes nothing, ignores whether the committed artifact is current, and exits 1 only on errors.`,

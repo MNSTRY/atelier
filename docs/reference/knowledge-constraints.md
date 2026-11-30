@@ -122,6 +122,13 @@ a change that clears a violation by editing the rule visible to whoever reviews
 it. A workspace with no constraints document gets no new findings, even when it
 edits its plan.
 
+Because the check reads the rule files from the working tree, a tracked rule
+file whose working-tree copy differs from the staged one (edited or deleted
+but not staged) is an error with `--staged` (`knowledge-rules-unstaged`):
+stage or restore it so the rules judged are the rules being committed. Under a
+pre-commit hook, the index the hook names is used only when the hook is
+committing the repository that holds the project config.
+
 ## What is not covered yet
 
 - The pre-push hook (`atelier boundary push-check`) does not evaluate

@@ -62,6 +62,9 @@ const bindConstraints = (dir) => {
 
 test('a clean workspace is ok, and the check writes nothing', t => {
   const w = workspace(t)
+  // Stale stat data: a status refresh would rewrite the real index.
+  const future = new Date(Date.now() + 60_000)
+  fs.utimesSync(path.join(w.dir, 'records/forecast.md'), future, future)
   const before = fileState(w.dir)
   const run = cli(w.dir, ['check', '--changed', '--json'])
   assert.equal(run.status, 0, run.stdout + run.stderr)
@@ -171,4 +174,49 @@ test('graph --validate writes nothing, passes a valid unsynced edit, and fails o
   assert.equal(broken.status, 1)
   assert.match(broken.stderr, /loan:nowhere/)
   assert.equal(cli(w.dir, ['graph', '--validate', '--check']).status, 2)
+})
+
+test('a boundary policy that is present but unreadable is an error, never "not configured"', t => {
+  const w = workspace(t)
+  const policy = path.join(w.dir, 'boundary-policy.v1.json')
+  fs.writeFileSync(policy, '{ broken')
+  const run = cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/forecast.md\n' })
+  assert.equal(run.status, 1, run.stdout)
+  const report = result(run)
+  assert.equal(report.checks.boundary, 'invalid')
+  assert.ok(report.findings.some((f) => f.code === 'boundary-policy-invalid' && f.path === 'boundary-policy.v1.json'), 'shown even when the policy is not in the changed set')
+})
+
+test('errors caused by the changed file are shown: duplicate ids, a re-bound plan and names with spaces', t => {
+  const w = workspace(t)
+  bindConstraints(w.dir)
+  git(w.dir, ['add', '-A'])
+  git(w.dir, ['commit', '-qm', 'constraints'])
+
+  // A new record that duplicates an existing id names both files.
+  const copy = path.join(w.dir, 'records/copy.md')
+  fs.copyFileSync(path.join(w.dir, 'records/forecast.md'), copy)
+  const duplicate = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/copy.md\n' }))
+  assert.ok(duplicate.findings.some((f) => f.code === 'graph-invalid' && /duplicate kg\.id/.test(f.message)), JSON.stringify(duplicate))
+  fs.rmSync(copy)
+
+  // Editing only the plan makes the constraints stale; the plan edit is the cause.
+  const plan = path.join(w.dir, 'knowledge-plan.json')
+  fs.writeFileSync(plan, `${fs.readFileSync(plan, 'utf8').trimEnd()}\n\n`)
+  const stale = cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'knowledge-plan.json\n' })
+  assert.equal(stale.status, 1)
+  assert.ok(result(stale).findings.some((f) => f.code === 'knowledge-constraints-stale'), stale.stdout)
+  git(w.dir, ['checkout', '--', 'knowledge-plan.json'])
+
+  // A file name with a leading space is read exactly, not trimmed.
+  const spaced = path.join(w.dir, 'records', ' spaced.md')
+  fs.copyFileSync(path.join(w.dir, 'records/forecast.md'), spaced)
+  const named = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/ spaced.md\n' }))
+  assert.ok(named.findings.some((f) => f.code === 'graph-invalid' && /duplicate kg\.id/.test(f.message)), JSON.stringify(named))
+  fs.rmSync(spaced)
+
+  // Counted-only findings still name their codes, never their files.
+  breakTelescope(w.dir)
+  const hidden = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/forecast.md\n' }))
+  assert.ok(hidden.omitted.codes.includes('knowledge-constraint-unmapped-edge'), JSON.stringify(hidden.omitted))
 })

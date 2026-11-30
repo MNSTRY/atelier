@@ -312,6 +312,45 @@ test('gate findings report violations as errors and staged rule edits and deleti
   assert.deepEqual(removed.map((f) => [f.severity, f.code]), [['warning', 'knowledge-constraints-removed']])
 })
 
+test('with --staged, a rule file that differs from the index is an error, and inherited Git variables are ignored', t => {
+  const w = gitWorkspace(t)
+  w.write(closed())
+  git(w.dir, ['add', DEFAULT_CONSTRAINTS_FILE])
+  git(w.dir, ['commit', '-qm', 'add constraints'])
+  breakTelescope(w.dir)
+  git(w.dir, ['add', 'records/telescope.md'])
+
+  // Deleted in the working tree only: the staged violation must not pass silently.
+  const saved = fs.readFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE))
+  fs.rmSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE))
+  const deleted = knowledgeConstraintFindings(w.project, { staged: true })
+  assert.deepEqual(deleted.map((f) => [f.severity, f.code, f.path]), [['error', 'knowledge-rules-unstaged', DEFAULT_CONSTRAINTS_FILE]])
+  assert.deepEqual(knowledgeConstraintFindings(w.project), [], 'without --staged the working tree is all there is')
+
+  // Edited in the working tree only.
+  fs.writeFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), `${saved.toString('utf8').trimEnd()}\n\n`)
+  assert.ok(knowledgeConstraintFindings(w.project, { staged: true }).some((f) => f.code === 'knowledge-rules-unstaged'))
+  fs.writeFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), saved)
+
+  // A hook for another repository exports its own Git variables; they are not used here.
+  const expected = knowledgeConstraintFindings(w.project, { staged: true }).map((f) => f.code)
+  assert.ok(expected.includes('knowledge-constraint-unmapped-edge'))
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-other-repo-'))
+  t.after(() => fs.rmSync(elsewhere, { recursive: true, force: true }))
+  git(elsewhere, ['init', '-q'])
+  const inherited = { GIT_DIR: process.env.GIT_DIR, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE }
+  process.env.GIT_DIR = path.join(elsewhere, '.git')
+  process.env.GIT_INDEX_FILE = path.join(elsewhere, '.git/index')
+  try {
+    assert.deepEqual(knowledgeConstraintFindings(w.project, { staged: true }).map((f) => f.code), expected)
+  } finally {
+    for (const [key, value] of Object.entries(inherited)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
 test('gate findings refuse a malformed, stale or plan-less constraints document', t => {
   const w = gitWorkspace(t)
   fs.writeFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), '{not json')

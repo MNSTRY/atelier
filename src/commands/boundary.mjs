@@ -2,6 +2,7 @@
 import { commandProject, parseArgs } from '../project/config.mjs'
 import { knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
 import {
+  hookIndexFromEnvironment,
   runBoundaryAuditCommand,
   runBoundaryCheckCommand,
   runBoundaryInstallHooksCommand,
@@ -20,7 +21,7 @@ if (subcommand === 'check' || subcommand === 'doctor') {
   // to its rule files.
   let extraFindings = []
   try {
-    extraFindings = knowledgeConstraintFindings(commandProject({ argv }), { staged: Boolean(args.staged) })
+    extraFindings = knowledgeConstraintFindings(commandProject({ argv }), { staged: Boolean(args.staged), hookIndex: args.staged ? hookIndexFromEnvironment() : null })
   } catch (error) {
     extraFindings = [{ severity: 'error', code: 'knowledge-constraints-unevaluable', message: `knowledge constraints could not be evaluated: ${error.message}` }]
   }

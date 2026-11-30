@@ -796,6 +796,38 @@ test('working-tree mode judges unstaged edits like staged ones and leaves the re
   assert.ok(!plain.findings.some((item) => item.code === 'forbidden-path-staged'), 'without the mode nothing unstaged is judged')
 })
 
+test('working-tree mode writes no object and no index bytes, even with stale stat data', () => {
+  const { project: cfg, policy, privateRepo } = makeWorkspace()
+  writeDoc(privateRepo, 'doc.md', 'mnstry-private-author:doc', 'private')
+  git(privateRepo, ['add', 'doc.md'])
+  git(privateRepo, ['commit', '-m', 'seed'])
+  const future = new Date(Date.now() + 60_000)
+  fs.utimesSync(path.join(privateRepo, 'doc.md'), future, future)
+  writeDoc(privateRepo, 'scratch.md', 'mnstry-private-author:scratch', 'team')
+  const objects = () => {
+    const out = []
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) walk(full)
+        else out.push(path.relative(privateRepo, full))
+      }
+    }
+    walk(path.join(privateRepo, '.git/objects'))
+    return out.sort()
+  }
+  const objectsBefore = objects()
+  const indexBefore = fs.readFileSync(path.join(privateRepo, '.git/index'))
+  const before = workingTreeIndexDirs()
+
+  const report = checkBoundaryPolicy({ project: cfg, policy, actor: 'author', workingTree: true })
+  assert.ok(!report.findings.some((item) => /could not be (read|listed)/.test(item.message ?? '')), report.findings.map((item) => item.message).join('\n'))
+  assert.ok(report.findings.some((item) => item.path === 'scratch.md'), 'an untracked file is still judged, read from the temporary object store')
+  assert.deepEqual(objects(), objectsBefore, 'no blob reaches the repository object store')
+  assert.ok(fs.readFileSync(path.join(privateRepo, '.git/index')).equals(indexBefore), 'the real index is byte-identical')
+  assert.deepEqual(workingTreeIndexDirs(), before, 'temporary indexes and object stores are removed')
+})
+
 test('working-tree mode skips git-ignored files', () => {
   const { project: cfg, policy, privateRepo } = makeWorkspace()
   writeDoc(privateRepo, 'doc.md', 'mnstry-private-author:doc', 'private')

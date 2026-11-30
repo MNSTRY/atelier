@@ -22,6 +22,7 @@ import {
   scanTree,
   validateContentRuleExceptions,
   validateContentRules,
+  registerIndexEnvironment,
 } from './content-rules.mjs'
 import { delegationsPathFor, loadDelegationsFile, ownerKeysForCommand, resolveDelegation, validateDelegationsDocument } from './delegation.mjs'
 
@@ -450,35 +451,58 @@ function stagedTargets(project, hookIndex, gitExecutable = 'git') {
 /**
  * Working-tree targets (RFC-0001 phase 3): each managed repo is judged through
  * a temporary copy of its index with every tracked, changed and untracked
- * non-ignored file added, so the staged checks see the working tree without
- * touching the real index. Writes only the temporary index and Git's object
- * store. Call cleanup() when done.
+ * non-ignored file added, so the staged checks see the working tree. Blobs go
+ * to a temporary object directory that reads the repository's store as an
+ * alternate, Git takes no optional locks and never fetches lazily, so the real
+ * index, object store and network are untouched. Everything temporary is
+ * removed by cleanup(), on a throw here, or when the process exits.
  */
 function workingTreeTargets(project, gitExecutable = 'git') {
   const repos = managedRepos(project)
   const targets = new Map()
   const failures = []
   const dirs = []
-  for (const repo of repos) {
-    if (!repo.path || !fs.existsSync(path.join(repo.path, '.git'))) {
-      targets.set(repo, { root: repo.path, indexFile: null })
-      continue
-    }
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-working-tree-index-'))
-    dirs.push(dir)
-    const indexFile = path.join(dir, 'index')
-    const realIndex = gitPathOutput(repo.path, ['rev-parse', '--git-path', 'index'], sanitizedGitEnvironment(), gitExecutable)
-    if (realIndex && fs.existsSync(realIndex)) fs.copyFileSync(realIndex, indexFile)
-    const added = spawnSync(gitExecutable, ['-C', repo.path, 'add', '--all', '--', '.'], { encoding: 'utf8', env: { ...sanitizedGitEnvironment(), GIT_INDEX_FILE: indexFile } })
-    if (added.status !== 0) {
-      failures.push({ repo, reason: 'working-tree-index-failed' })
-      targets.set(repo, { root: repo.path, indexFile: null, skip: true })
-      continue
-    }
-    targets.set(repo, { root: repo.path, indexFile })
-  }
+  const releases = []
   const cleanup = () => {
-    for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true })
+    process.removeListener('exit', cleanup)
+    for (const release of releases.splice(0)) release()
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+  }
+  process.on('exit', cleanup)
+  const quiet = { ...sanitizedGitEnvironment(), GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' }
+  try {
+    for (const repo of repos) {
+      if (!repo.path || !fs.existsSync(path.join(repo.path, '.git'))) {
+        targets.set(repo, { root: repo.path, indexFile: null })
+        continue
+      }
+      const realIndex = gitPathOutput(repo.path, ['rev-parse', '--git-path', 'index'], quiet, gitExecutable)
+      const realObjects = gitPathOutput(repo.path, ['rev-parse', '--git-path', 'objects'], quiet, gitExecutable)
+      if (!realObjects) {
+        failures.push({ repo, reason: 'working-tree-index-failed' })
+        targets.set(repo, { root: repo.path, indexFile: null, skip: true })
+        continue
+      }
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-working-tree-index-'))
+      dirs.push(dir)
+      const indexFile = path.join(dir, 'index')
+      const objectDir = path.join(dir, 'objects')
+      fs.mkdirSync(objectDir)
+      if (realIndex && fs.existsSync(realIndex)) fs.copyFileSync(realIndex, indexFile)
+      const alternate = /["\\:;]/.test(realObjects) ? `"${realObjects.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : realObjects
+      const extra = { GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_OBJECT_DIRECTORY: objectDir, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate }
+      releases.push(registerIndexEnvironment(indexFile, extra))
+      const added = spawnSync(gitExecutable, ['-C', repo.path, 'add', '--all', '--', '.'], { encoding: 'utf8', env: { ...sanitizedGitEnvironment(), GIT_INDEX_FILE: indexFile, ...extra } })
+      if (added.status !== 0) {
+        failures.push({ repo, reason: 'working-tree-index-failed' })
+        targets.set(repo, { root: repo.path, indexFile: null, skip: true })
+        continue
+      }
+      targets.set(repo, { root: repo.path, indexFile })
+    }
+  } catch (error) {
+    cleanup()
+    throw error
   }
   return { targets, failures, cleanup }
 }

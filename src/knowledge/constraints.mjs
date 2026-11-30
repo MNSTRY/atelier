@@ -12,6 +12,7 @@ import { buildCanonicalGraph } from '../graph/graph.mjs'
 import { openRegularFileNoFollow } from '../project/private-state.mjs'
 import { digest, validateKnowledgePlan } from './plan.mjs'
 import { readKnowledgePlan } from './workspace.mjs'
+import { sanitizedGitEnvironment } from '../runtime/git-adapter.mjs'
 
 export const KNOWLEDGE_CONSTRAINTS_SCHEMA = 'atelier-knowledge-constraints@v1'
 export const DEFAULT_CONSTRAINTS_FILE = 'knowledge-constraints.json'
@@ -236,19 +237,53 @@ export function inspectKnowledgeConstraints({ plan, planSha256, constraints, gra
 export const DEFAULT_PLAN_FILE = 'knowledge-plan.json'
 const RULE_FILES = [DEFAULT_CONSTRAINTS_FILE, DEFAULT_PLAN_FILE]
 
+// The git environment for reading the config repository's index. Every
+// inherited GIT_* variable is dropped, so a hook for another repository can
+// never point these reads elsewhere. The hook's own index is used only when
+// the hook is committing the repository that holds the project config.
+function ruleGitEnvironment(project, gitExecutable, hookIndex) {
+  const env = { ...sanitizedGitEnvironment(), GIT_OPTIONAL_LOCKS: '0' }
+  if (!hookIndex?.indexFile || !hookIndex.workTree) return env
+  let top = ''
+  try {
+    top = execFileSync(gitExecutable, ['-C', project.configDir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r?\n$/, '')
+  } catch {
+    return env
+  }
+  let real = top
+  try {
+    real = fs.realpathSync.native(top)
+  } catch {}
+  return real === hookIndex.workTree ? { ...env, GIT_INDEX_FILE: hookIndex.indexFile } : env
+}
+
+function gitLines(gitExecutable, args, env) {
+  try {
+    return { ok: true, out: execFileSync(gitExecutable, args, { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }) }
+  } catch (error) {
+    return { ok: false, status: error.status ?? null, out: '' }
+  }
+}
+
 // Staged changes to the rule files themselves, read from the git index of the
 // repository holding the project config. Returns [] outside a work tree.
-function stagedRuleChanges(project, gitExecutable) {
-  let out
-  try {
-    out = execFileSync(gitExecutable, ['-C', project.configDir, 'diff', '--cached', '--name-status', '--no-renames', '-z', '--relative', '--', ...RULE_FILES], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-  } catch {
-    return []
-  }
-  const parts = out.split('\0').filter(Boolean)
+function stagedRuleChanges(project, gitExecutable, env) {
+  const result = gitLines(gitExecutable, ['-C', project.configDir, 'diff', '--cached', '--name-status', '--no-renames', '-z', '--relative', '--', ...RULE_FILES], env)
+  const parts = result.out.split('\0').filter(Boolean)
   const changes = []
   for (let i = 0; i + 1 < parts.length; i += 2) changes.push({ status: parts[i], file: parts[i + 1] })
   return changes
+}
+
+// Rule files whose working-tree copy differs from the index (edited or deleted
+// but not staged). The gate reads rules from the working tree, so for these it
+// would judge rules other than the ones being committed.
+function unstagedRuleFiles(project, gitExecutable, env) {
+  const tracked = gitLines(gitExecutable, ['-C', project.configDir, 'ls-files', '-z', '--', ...RULE_FILES], env)
+  const files = tracked.out.split('\0').filter(Boolean)
+  if (!files.length) return []
+  const dirty = gitLines(gitExecutable, ['-C', project.configDir, 'diff', '--name-only', '-z', '--relative', '--no-renames', '--', ...files], env)
+  return dirty.out.split('\0').filter(Boolean).sort()
 }
 
 /**
@@ -259,10 +294,15 @@ function stagedRuleChanges(project, gitExecutable) {
  * stale or invalid document, or one with no readable plan, is an error. A
  * graph error is left to the gate's own graph checks. With `staged`, a staged
  * change to the constraints document or the plan is a warning, so a change
- * that clears a violation by editing the rule is visible to the reviewer.
+ * that clears a violation by editing the rule is visible to the reviewer,
+ * and a tracked rule file whose working-tree copy differs from the index is an
+ * error: the rules judged must be the rules being committed. `hookIndex` is
+ * the index a pre-commit hook names (see hookIndexFromEnvironment).
  */
-export function knowledgeConstraintFindings(project, { staged = false, gitExecutable = 'git' } = {}) {
-  const changes = staged ? stagedRuleChanges(project, gitExecutable) : []
+export function knowledgeConstraintFindings(project, { staged = false, gitExecutable = 'git', hookIndex = null } = {}) {
+  const env = staged ? ruleGitEnvironment(project, gitExecutable, hookIndex) : null
+  const changes = staged ? stagedRuleChanges(project, gitExecutable, env) : []
+  const unstaged = staged ? unstagedRuleFiles(project, gitExecutable, env) : []
   let bound
   let readError = null
   try {
@@ -273,7 +313,7 @@ export function knowledgeConstraintFindings(project, { staged = false, gitExecut
   const touchesConstraints = changes.some((change) => change.file === DEFAULT_CONSTRAINTS_FILE)
   // A workspace that has not opted in, and is not removing its constraints,
   // gets nothing: editing an ordinary knowledge plan is not news here.
-  if (!bound && !readError && !touchesConstraints) return []
+  if (!bound && !readError && !touchesConstraints && !unstaged.includes(DEFAULT_CONSTRAINTS_FILE)) return []
   const findings = changes.map((change) => {
     const removed = change.status === 'D' && change.file === DEFAULT_CONSTRAINTS_FILE
     return {
@@ -285,6 +325,10 @@ export function knowledgeConstraintFindings(project, { staged = false, gitExecut
         : `${change.file}: knowledge rules change in this change; review the rule edit together with any violation it clears`,
     }
   })
+  for (const file of unstaged) {
+    findings.push({ severity: 'error', code: 'knowledge-rules-unstaged', path: file,
+      message: `${file}: the working-tree copy differs from the staged one; stage or restore it so the rules judged are the rules being committed` })
+  }
   if (readError) {
     findings.push({ severity: 'error', code: 'knowledge-constraints-invalid', path: DEFAULT_CONSTRAINTS_FILE, message: `${DEFAULT_CONSTRAINTS_FILE}: ${readError.message}` })
     return findings

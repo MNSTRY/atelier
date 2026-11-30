@@ -459,9 +459,14 @@ was settled by putting the label on standard error.
 - **Phase 3:** implemented: `atelier graph --validate`, `atelier boundary
   check --working-tree` and `--offline`, `atelier check --changed` with the
   `atelier-check-result@v1` contract, the host-neutral guide, and the skill
-  instruction. Deviations: working-tree mode writes a temporary index and
-  Git's object store (never the real index or any source file); attribution
-  findings are deferred to the commit gate because they cannot be settled
-  offline; and an error outside the changed set still fails the check, with
-  only its count shown. No timing ceiling has been measured yet.
+  instruction. Working-tree mode judges a temporary copy of the index whose
+  new blobs go to a temporary object directory that reads the repository's
+  store as an alternate, with optional locks and lazy fetching off, so the
+  real index, object store and network are untouched; everything temporary is
+  removed on completion, on a throw, or at process exit. Deviations:
+  attribution findings are deferred to the commit gate because they cannot be
+  settled offline; and an error outside the changed set still fails the check,
+  with its count and code shown but not its file. A finding that names no
+  file (an unreadable boundary policy, for example) is always shown. No timing
+  ceiling has been measured yet.
 - **Phase 4:** not started.
