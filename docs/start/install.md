@@ -34,19 +34,19 @@ The registry is the distribution channel of record, as `docs/reference/continuit
 commits:
 
 ```bash
-npm install --save-dev @mnstry/atelier@0.3.1
+npm install --save-dev @mnstry/atelier@0.4.0
 ```
 
 Installing from the matching Git tag resolves to the same reviewed commit:
 
 ```bash
-npm install --save-dev "git+https://github.com/MNSTRY/atelier.git#v0.3.1"
+npm install --save-dev "git+https://github.com/MNSTRY/atelier.git#v0.4.0"
 ```
 
 Or over SSH:
 
 ```bash
-npm install --save-dev "git+ssh://git@github.com/MNSTRY/atelier.git#v0.3.1"
+npm install --save-dev "git+ssh://git@github.com/MNSTRY/atelier.git#v0.4.0"
 ```
 
 Keep the `@mnstry/` scope — see the command-form note above for why the

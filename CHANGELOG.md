@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 ### Added
 - **Structural graph diagnostics (RFC-0001, phase 1):** `@mnstry/atelier/graph/structure` exports `inspectGraphStructure(graph)`, which reports a relation that points back to its own record, a cycle among `supersedes`, `depends_on` or `belongs_to` relations, and a record that is still `active` although another active record supersedes it. `atelier graph` prints these as warnings beside the graph, after its summary line, and only when the build succeeds (not when `--check` finds the artifact stale). They never enter the graph artifact, never change an exit code and refuse nothing.
