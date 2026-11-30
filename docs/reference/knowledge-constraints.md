@@ -127,7 +127,11 @@ edits its plan.
 Because the check reads the rule files from the working tree, a tracked rule
 file whose working-tree copy differs from the staged one (edited or deleted
 but not staged) is an error with `--staged` (`knowledge-rules-unstaged`):
-stage or restore it so the rules judged are the rules being committed. Under a
+stage or restore it so the rules judged are the rules being committed. The
+comparison is Git's own (`git ls-files -m -d`), so it follows `core.autocrlf`
+and `core.filemode`: a mode-only change counts, as it does in `git status`,
+and a rule file flagged `skip-worktree` or `assume-unchanged` is not compared.
+CI judges the committed rules either way. Under a
 pre-commit hook, the index the hook names is used only when the hook is
 committing the repository that holds the project config.
 

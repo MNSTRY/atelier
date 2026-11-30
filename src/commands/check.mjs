@@ -13,6 +13,7 @@ import { checkBoundaryPolicy, loadBoundaryPolicy } from '../boundary/policy.mjs'
 import { DEFAULT_CONSTRAINTS_FILE, DEFAULT_PLAN_FILE, knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
 import { commandProject, firstString, parseArgs } from '../project/config.mjs'
 import { sanitizedGitEnvironment } from '../runtime/git-adapter.mjs'
+import { pathRedactor } from '../runtime/path-labels.mjs'
 
 export const CHECK_RESULT_SCHEMA = 'atelier-check-result@v1'
 const MAX_INPUT_BYTES = 1024 * 1024
@@ -170,12 +171,9 @@ function run(argv) {
     const result = { ...base, changed: { source: input ? 'input' : 'working-tree', count: changed.size } }
 
     // Shown messages never carry this machine's absolute paths.
-    const labels = [[project.configDir, '.'], ...repos.map((repo) => [repo.path, repo.name]), [os.homedir(), '~']]
+    const redact = pathRedactor([[project.configDir, '.'], ...repos.map((repo) => [repo.path, repo.name]), [os.homedir(), '~']]
       .flatMap(([from, to]) => [[path.resolve(from), to], [canonical(from), to]])
-      .filter(([from]) => from && from !== path.sep)
-      .sort((a, b) => b[0].length - a[0].length)
-    const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const redact = (message) => labels.reduce((text, [from, to]) => text.replace(new RegExp(`${escape(from)}(?=$|[\\/\\s'"\`:,;)\\]])`, 'g'), to), String(message))
+      .filter(([from]) => from && from !== path.parse(from).root))
     const repoByName = new Map(repos.map((repo) => [repo.name, repo]))
     const all = []
     // A finding is shown when a file it is about is in the changed set. One
