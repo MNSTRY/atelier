@@ -1,6 +1,6 @@
 # RFC-0001: Knowledge constraints, structural diagnostics and edit-time feedback
 
-- **Status:** Draft
+- **Status:** Accepted
 - **Author:** Erik Desrosiers
 - **Created:** 2026-11-30
 - **Target surface:** Core | Contracts | Harnesses | Adapters
@@ -465,11 +465,24 @@ was settled by putting the label on standard error.
   the standard-error label for `knowledge context` and `evaluate`; and the
   staged "rules changed" and "constraints removed" warnings, and the staged
   "rules unstaged" error when a rule file differs from the index (or the plan
-  is untracked while the constraints are tracked). Not yet
-  implemented: the pre-push check, the Knowledge Health profile, registering
-  the plan schema in the compatibility corpus, and an example constraints file
-  in the `knowledge-workspace` template (template files are digest-pinned, so
-  that needs the template upgrade path).
+  is untracked while the constraints are tracked). Deferred to the promotion
+  to `beta`, each for a stated reason:
+  - **Pre-push check.** The pushed commit is not the working tree, and the
+    graph builder reads files, not Git trees. Judging a pushed range needs a
+    non-executing tree reader, the same problem Decision 6 defers. Every
+    commit made with hooks installed has already passed the pre-commit check,
+    and `atelier knowledge check` in CI covers the rest.
+  - **Knowledge Health profile.** A profile carries a pinned rule identity
+    and a supplier qualification. Pinning an `experimental` contract would
+    freeze it before its shape has settled.
+  - **Compatibility corpus entry for the plan schema.** The constraints
+    contract is registered. The knowledge plan schema lives in the template
+    and is pinned by Knowledge Health, so moving it into the corpus is a
+    change to a stable contract's home and needs its own change.
+  - **Example in the `knowledge-workspace` template.** Opt-in is by file
+    presence, so a template copy would opt every new workspace into an
+    experimental refusal. The example lives in
+    `docs/reference/knowledge-constraints.md` instead.
 - **Phase 3:** implemented: `atelier graph --validate`, `atelier check
   --changed` (graph, structure and constraints; see Decision 6) with the
   `atelier-check-result@v1` contract, the host-neutral guide, and the skill
@@ -479,4 +492,5 @@ was settled by putting the label on standard error.
   file; a finding that names no file is always shown; a finding about several
   records names only the changed ones; and shown messages carry no machine
   paths. No timing ceiling has been measured yet.
-- **Phase 4:** not started.
+- **Phase 4:** deferred until an outside consumer needs the standards
+  projection. Phases 1 to 3 deliver the guardrails without it.
