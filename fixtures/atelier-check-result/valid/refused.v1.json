@@ -1,0 +1,20 @@
+{
+  "schema": "atelier-check-result@v1",
+  "verdict": "refused",
+  "refusal": "a changed path is outside the project",
+  "changed": {
+    "source": null,
+    "count": 0
+  },
+  "checks": {},
+  "findings": [],
+  "counts": {
+    "errors": 0,
+    "warnings": 0
+  },
+  "omitted": {
+    "outsideChangedSet": 0,
+    "deferredToCommitGate": 0
+  },
+  "authority": "Feedback after a write. It cannot undo one. The git hooks and CI remain the enforcement authority."
+}

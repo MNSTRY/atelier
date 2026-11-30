@@ -108,6 +108,9 @@
     "./contracts/atelier-judgment.v1.schema.json": {
       "tier": "beta"
     },
+    "./contracts/atelier-check-result.v1.schema.json": {
+      "tier": "experimental"
+    },
     "./contracts/atelier-knowledge-constraints.v1.schema.json": {
       "tier": "experimental"
     },

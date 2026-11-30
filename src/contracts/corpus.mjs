@@ -55,6 +55,7 @@ export const CONTRACT_CORPUS = [
     name: `atelier-capability-${shape}`, contractFile: 'contracts/atelier-capability.v1.schema.json',
     docPointer: `#/$defs/${shape}`, fixtureRoot: `fixtures/atelier-capability-contract/${shape}`, registry: false,
   })),
+  { name: 'check-result', contractFile: 'contracts/atelier-check-result.v1.schema.json', fixtureRoot: 'fixtures/atelier-check-result', registry: true },
   { name: 'knowledge-constraints', contractFile: 'contracts/atelier-knowledge-constraints.v1.schema.json', fixtureRoot: 'fixtures/atelier-knowledge-constraints', registry: true },
   { name: 'atelier-ingestion', contractFile: 'contracts/atelier-ingestion.v1.schema.json', fixtureRoot: 'fixtures/atelier-ingestion', registry: true },
   { name: 'atelier-learning', contractFile: 'contracts/atelier-learning.v1.schema.json', fixtureRoot: 'fixtures/atelier-learning', registry: true },

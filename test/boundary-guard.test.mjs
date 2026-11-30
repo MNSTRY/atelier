@@ -764,3 +764,88 @@ test('rename and type-change acquisition preserve forbidden-path and removed-cla
   assert.ok(report.errors.some((item) => item.code === 'forbidden-path-staged' && item.path === 'transcripts/kept.txt'))
   assert.ok(report.errors.some((item) => item.code === 'semantic-field-change-needs-review' && item.path === 'classified.md'), 'type change still reviews removed classification')
 })
+
+// RFC-0001 phase 3: working-tree and offline modes.
+const atelierBin = new URL('../bin/atelier.mjs', import.meta.url).pathname
+const workingTreeIndexDirs = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('atelier-working-tree-index-')).sort()
+
+test('working-tree mode judges unstaged edits like staged ones and leaves the real index untouched', () => {
+  const { project: cfg, policy, privateRepo } = makeWorkspace()
+  writeDoc(privateRepo, 'doc.md', 'mnstry-private-author:doc', 'private')
+  git(privateRepo, ['add', 'doc.md'])
+  git(privateRepo, ['commit', '-m', 'seed'])
+  const clean = checkBoundaryPolicy({ project: cfg, policy, actor: 'author', workingTree: true })
+  assert.equal(clean.ok, true, clean.errors.map((item) => item.message).join('\n'))
+
+  fs.mkdirSync(path.join(privateRepo, '.atelier-local'), { recursive: true })
+  fs.writeFileSync(path.join(privateRepo, '.atelier-local/workspace.json'), '{}\n')
+  fs.writeFileSync(path.join(privateRepo, 'doc.md'), fs.readFileSync(path.join(privateRepo, 'doc.md'), 'utf8').replace('audience: "private"', 'audience: "team"'))
+  const statusBefore = git(privateRepo, ['status', '--porcelain=v1', '-uall'])
+  const before = workingTreeIndexDirs()
+
+  const report = checkBoundaryPolicy({ project: cfg, policy, actor: 'author', workingTree: true })
+  assert.equal(report.ok, false)
+  assert.ok(report.errors.some((item) => item.code === 'forbidden-path-staged' && item.path === '.atelier-local/workspace.json'))
+  assert.ok(report.errors.some((item) => item.code === 'semantic-field-change-needs-review'))
+
+  assert.equal(git(privateRepo, ['diff', '--cached', '--name-only']), '', 'the real index must stay empty')
+  assert.equal(git(privateRepo, ['status', '--porcelain=v1', '-uall']), statusBefore)
+  assert.deepEqual(workingTreeIndexDirs(), before, 'temporary indexes are removed')
+
+  const plain = checkBoundaryPolicy({ project: cfg, policy, actor: 'author' })
+  assert.ok(!plain.findings.some((item) => item.code === 'forbidden-path-staged'), 'without the mode nothing unstaged is judged')
+})
+
+test('working-tree mode skips git-ignored files', () => {
+  const { project: cfg, policy, privateRepo } = makeWorkspace()
+  writeDoc(privateRepo, 'doc.md', 'mnstry-private-author:doc', 'private')
+  fs.writeFileSync(path.join(privateRepo, '.gitignore'), 'atelier.local.json\n')
+  git(privateRepo, ['add', '.'])
+  git(privateRepo, ['commit', '-m', 'seed'])
+  fs.writeFileSync(path.join(privateRepo, 'atelier.local.json'), '{}\n')
+  const report = checkBoundaryPolicy({ project: cfg, policy, actor: 'author', workingTree: true })
+  assert.ok(!report.findings.some((item) => item.path === 'atelier.local.json'), report.findings.map((item) => item.code).join(','))
+})
+
+test('boundary check refuses --working-tree with --staged', () => {
+  const { root } = makeWorkspace()
+  for (const extra of ['--staged', '--staged-only']) {
+    let status = 0
+    try {
+      execFileSync(process.execPath, [atelierBin, 'boundary', 'check', '--working-tree', extra, '--project', path.join(root, 'atelier.project.json')], { cwd: root, stdio: 'pipe' })
+    } catch (error) {
+      status = error.status
+    }
+    assert.equal(status, 2, extra)
+  }
+})
+
+test('boundary check --offline never calls the network actor lookup', { skip: process.platform === 'win32' }, () => {
+  const { root, privateRepo, sharedRepo } = makeWorkspace()
+  writeDoc(privateRepo, 'doc.md', 'mnstry-private-author:doc', 'private')
+  git(privateRepo, ['add', '.'])
+  git(privateRepo, ['commit', '-m', 'seed'])
+  const stub = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-gh-stub-'))
+  const marker = path.join(stub, 'called')
+  fs.writeFileSync(path.join(stub, 'gh'), `#!/bin/sh\necho called > "${marker}"\necho nobody\n`, { mode: 0o755 })
+  const env = { ...process.env, PATH: `${stub}${path.delimiter}${process.env.PATH}`, GIT_AUTHOR_EMAIL: 'stranger@example.invalid', GIT_COMMITTER_EMAIL: 'stranger@example.invalid' }
+  delete env.GITHUB_ACTOR
+  // No configured Git email may match a policy actor, so resolution reaches the network step.
+  for (const repo of [root, privateRepo, sharedRepo]) {
+    if (!fs.existsSync(path.join(repo, '.git'))) git(repo, ['init', '-q'])
+    git(repo, ['config', 'user.email', 'stranger@example.invalid'])
+  }
+  const run = (flags) => {
+    try {
+      execFileSync(process.execPath, [atelierBin, 'boundary', 'check', '--json', ...flags, '--project', path.join(root, 'atelier.project.json')], { cwd: root, env, stdio: 'pipe' })
+    } catch {}
+  }
+  try {
+    run(['--offline'])
+    assert.equal(fs.existsSync(marker), false, 'offline must not run gh')
+    run([])
+    assert.equal(fs.existsSync(marker), true, 'the stub is reachable, so the default really does call it')
+  } finally {
+    fs.rmSync(stub, { recursive: true, force: true })
+  }
+})

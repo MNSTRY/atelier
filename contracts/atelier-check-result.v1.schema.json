@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mnstry.ai/schemas/atelier/atelier-check-result.v1.schema.json",
+  "$comment": "contract revision 1.0.0 (contract-stability epoch)",
+  "title": "atelier-check-result@v1",
+  "description": "Result of `atelier check --changed`: harness-neutral edit-time feedback. Experimental. It reports after a write and cannot undo one; git hooks and CI remain the enforcement authority. Findings are limited to the changed set; findings elsewhere are counted only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "verdict",
+    "changed",
+    "checks",
+    "findings",
+    "counts",
+    "omitted",
+    "authority"
+  ],
+  "properties": {
+    "schema": {
+      "const": "atelier-check-result@v1"
+    },
+    "contractVersion": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+    },
+    "verdict": {
+      "enum": [
+        "ok",
+        "findings",
+        "refused"
+      ]
+    },
+    "refusal": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "changed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "count"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "input",
+            "working-tree",
+            null
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ext": {
+          "type": "object"
+        }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "graph": {
+          "enum": [
+            "ran"
+          ]
+        },
+        "structure": {
+          "enum": [
+            "ran",
+            "skipped-graph-invalid"
+          ]
+        },
+        "constraints": {
+          "enum": [
+            "ran",
+            "not-configured"
+          ]
+        },
+        "boundary": {
+          "enum": [
+            "ran",
+            "not-configured"
+          ]
+        },
+        "ext": {
+          "type": "object"
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "code",
+          "path",
+          "node",
+          "message"
+        ],
+        "properties": {
+          "severity": {
+            "enum": [
+              "error",
+              "warning"
+            ]
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ext": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "errors",
+        "warnings"
+      ],
+      "properties": {
+        "errors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ext": {
+          "type": "object"
+        }
+      }
+    },
+    "omitted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outsideChangedSet",
+        "deferredToCommitGate"
+      ],
+      "properties": {
+        "outsideChangedSet": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deferredToCommitGate": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ext": {
+          "type": "object"
+        }
+      }
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ext": {
+      "type": "object"
+    }
+  }
+}

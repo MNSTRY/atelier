@@ -34,6 +34,7 @@ export const commandMap = new Map([
   ['support:bundle', ['src/commands/support.mjs']],
   ['egress', ['src/commands/egress.mjs']],
   ['egress:check', ['src/commands/egress.mjs']],
+  ['check', ['src/commands/check.mjs']],
   ['boundary', ['src/commands/boundary.mjs']],
   ['boundary:check', ['src/commands/boundary.mjs', 'check']],
   ['boundary:doctor', ['src/commands/boundary.mjs', 'doctor']],
@@ -150,6 +151,7 @@ Core commands:
   sync run --once                 Run one full-state supervisor cycle.
   obsidian status|open|apply      Maintain and open Obsidian views of the corpus; apply edits made in them.
   egress check                    Check extracted Atelier paths for forbidden egress.
+  check --changed                 Edit-time feedback for changed files; writes nothing, offline.
   boundary check                  Enforce private/shared repo placement rules.
   boundary audit                  Report content-rule matches tree-wide without blocking.
   boundary install-hooks          Install staged/private-domain Git guards.
@@ -251,10 +253,13 @@ Ensures ignored local Atelier state exists, verifies ignore coverage, and record
 Reports project config, local overlay, and repo boundary readiness. --fix only repairs ignored local state.`,
     boundary: `Usage: ${c} boundary check|push-check|audit|install-hooks [--project ./atelier.project.json] [--staged] [--source=working-tree|head]
 
-check --staged judges the staged diff. push-check reads pre-push ref updates on stdin and judges only the pushed range. audit scans the working tree by default and reports without blocking; --source=head selects the committed snapshot.`,
-    graph: `Usage: ${c} graph [--check] [--project ./atelier.project.json]
+check --staged judges the staged diff. check --working-tree judges every changed and untracked file through a temporary index and never touches the real one; it cannot be combined with --staged. --offline never resolves the actor over the network. push-check reads pre-push ref updates on stdin and judges only the pushed range. audit scans the working tree by default and reports without blocking; --source=head selects the committed snapshot.`,
+    graph: `Usage: ${c} graph [--check | --validate] [--project ./atelier.project.json]
 
-Builds or checks the project knowledge graph from tracked sources plus ignored local path bindings.`,
+Builds or checks the project knowledge graph from tracked sources plus ignored local path bindings. --validate builds in memory, writes nothing, ignores whether the committed artifact is current, and exits 1 only on errors.`,
+    check: `Usage: ${c} check --changed [--paths-from FILE | --stdin] [--json] [--project ./atelier.project.json]
+
+Edit-time feedback for any caller (an agent harness hook, an editor task, a watcher, CI or a person). Changed paths are read one per line from FILE or stdin, or derived from the working tree when neither is given. Runs graph validation, structural warnings, knowledge constraints and the boundary working-tree check, offline, writing nothing. Output is atelier-check-result@v1. Exit 0 ok, 1 errors, 2 the check could not run. Only findings about changed files are shown; others are counted. It reports after a write and cannot undo one: the git hooks and CI stay the enforcement authority.`,
     enroll: `Usage: ${c} enroll documents [--audience private] [--dry-run] [--json] [--project ./atelier.project.json]
 
 Writes a minimal <file>.kg.json sidecar next to every .html, .pdf and .docx document the knowledge graph reads that has none, so ${c} graph can pass. Each sidecar classifies its document for --audience (default private), which the repository's boundary policy must allow, and keeps the domain, lifecycle and status the graph infers. An existing sidecar, even one Git ignores, is never changed, and sources are never changed. --dry-run lists what would be written.`,

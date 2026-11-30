@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { buildGraph } from '../graph/graph.mjs'
 import { commandProject, firstString, parseArgs, readJson, resolvePathValue, writeJson } from '../project/config.mjs'
@@ -446,6 +447,42 @@ function stagedTargets(project, hookIndex, gitExecutable = 'git') {
   return { targets, unresolved: null }
 }
 
+/**
+ * Working-tree targets (RFC-0001 phase 3): each managed repo is judged through
+ * a temporary copy of its index with every tracked, changed and untracked
+ * non-ignored file added, so the staged checks see the working tree without
+ * touching the real index. Writes only the temporary index and Git's object
+ * store. Call cleanup() when done.
+ */
+function workingTreeTargets(project, gitExecutable = 'git') {
+  const repos = managedRepos(project)
+  const targets = new Map()
+  const failures = []
+  const dirs = []
+  for (const repo of repos) {
+    if (!repo.path || !fs.existsSync(path.join(repo.path, '.git'))) {
+      targets.set(repo, { root: repo.path, indexFile: null })
+      continue
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-working-tree-index-'))
+    dirs.push(dir)
+    const indexFile = path.join(dir, 'index')
+    const realIndex = gitPathOutput(repo.path, ['rev-parse', '--git-path', 'index'], sanitizedGitEnvironment(), gitExecutable)
+    if (realIndex && fs.existsSync(realIndex)) fs.copyFileSync(realIndex, indexFile)
+    const added = spawnSync(gitExecutable, ['-C', repo.path, 'add', '--all', '--', '.'], { encoding: 'utf8', env: { ...sanitizedGitEnvironment(), GIT_INDEX_FILE: indexFile } })
+    if (added.status !== 0) {
+      failures.push({ repo, reason: 'working-tree-index-failed' })
+      targets.set(repo, { root: repo.path, indexFile: null, skip: true })
+      continue
+    }
+    targets.set(repo, { root: repo.path, indexFile })
+  }
+  const cleanup = () => {
+    for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true })
+  }
+  return { targets, failures, cleanup }
+}
+
 function stagedPathsResult(targets, { gitExecutable = 'git', artifactContext = null } = {}) {
   const paths = []
   const failures = []
@@ -800,7 +837,7 @@ function promotionFindings({ policy, project, graph }) {
   return findings
 }
 
-export function checkBoundaryPolicy({ project, policy, staged = false, stagedOnly = false, actor = null, gitExecutable = 'git', allowNetworkActorResolution = true, allowHistoryActorResolution = false, forceActorErrors = false, delegations = null, ownerKeys = null, now = Date.now(), hookIndex = null } = {}) {
+export function checkBoundaryPolicy({ project, policy, staged = false, stagedOnly = false, workingTree = false, actor = null, gitExecutable = 'git', allowNetworkActorResolution = true, allowHistoryActorResolution = false, forceActorErrors = false, delegations = null, ownerKeys = null, now = Date.now(), hookIndex = null } = {}) {
   const validationErrors = validateBoundaryPolicy(policy, project)
   // Invalid successor configuration cannot disable redaction and then inspect
   // member-derived semantic values through the legacy document scanner.
@@ -826,6 +863,20 @@ export function checkBoundaryPolicy({ project, policy, staged = false, stagedOnl
   // A staged check is the commit path (the installed pre-commit hook runs it).
   const operation = staged ? 'pre-commit' : 'boundary-check'
   findings.push(...actorFindings({ policy, project, actor, gitExecutable, allowNetworkActorResolution, allowHistoryActorResolution, forceActorErrors, operation, delegations: delegationList, ownerKeys, now }))
+  if (workingTree && !staged) {
+    const { targets: allTargets, failures, cleanup } = workingTreeTargets(project, gitExecutable)
+    try {
+      findings.push(...failures.map(({ repo, reason }) => unscannableRepoFinding(repo, `working tree could not be read (${reason})`)))
+      const targets = new Map([...allTargets].filter(([, target]) => !target.skip))
+      const listed = stagedPathsResult(targets, { gitExecutable, artifactContext })
+      findings.push(...listed.failures.map(({ repo, reason }) => unscannableRepoFinding(repo, `working-tree paths could not be listed (${reason})`)))
+      findings.push(...forbiddenPathFindings({ policy, stagedPaths: listed.paths }))
+      findings.push(...semanticDiffFindings({ targets, gitExecutable, artifactContext }))
+      if (!validationErrors.length || !artifactPolicySchema(policy)) findings.push(...stagedContentFindings({ policy, targets, gitExecutable, artifactCoverage, artifactContext }))
+    } finally {
+      cleanup()
+    }
+  }
   if (staged) {
     const { targets, unresolved } = stagedTargets(project, hookIndex, gitExecutable)
     if (unresolved) {
@@ -862,7 +913,14 @@ export function runBoundaryCheckCommand(argv = process.argv.slice(2), { extraFin
   const args = parseArgs(argv)
   const staged = Boolean(args.staged)
   const stagedOnly = Boolean(args['staged-only'])
+  const workingTree = Boolean(args['working-tree'])
+  const offline = Boolean(args.offline)
   const json = Boolean(args.json)
+  if (workingTree && (staged || stagedOnly)) {
+    console.error('boundary check: --working-tree cannot be combined with --staged or --staged-only')
+    process.exitCode = 2
+    return
+  }
   const project = commandProject({ argv })
   const loaded = loadBoundaryPolicy(project)
   const missingFindings = loaded.errors?.map((message) => finding({ code: 'boundary-policy-missing', message })) ?? []
@@ -871,7 +929,7 @@ export function runBoundaryCheckCommand(argv = process.argv.slice(2), { extraFin
   // Owner keys are read only when a delegations document exists.
   const ownerKeys = sidecar.present && sidecar.document ? ownerKeysForCommand() : null
   let report = loaded.ok
-    ? checkBoundaryPolicy({ project, policy: loaded.policy, staged, stagedOnly, actor: firstString(args.actor), delegations: sidecar.document, ownerKeys, hookIndex: staged ? hookIndexFromEnvironment() : null })
+    ? checkBoundaryPolicy({ project, policy: loaded.policy, staged, stagedOnly, workingTree, actor: firstString(args.actor), delegations: sidecar.document, ownerKeys, hookIndex: staged ? hookIndexFromEnvironment() : null, ...(offline ? { allowNetworkActorResolution: false } : {}) })
     : { ok: false, mode: null, schema: BOUNDARY_POLICY_SCHEMA, graphCounts: null, findings: missingFindings, errors: missingFindings, warnings: [] }
   if (sidecarFindings.length) report = { ...report, ok: false, findings: [...sidecarFindings, ...report.findings], errors: [...sidecarFindings, ...report.errors] }
   const extra = (Array.isArray(extraFindings) ? extraFindings : []).map((item) => finding(item))

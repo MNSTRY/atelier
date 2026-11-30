@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
+import test from 'node:test'
+import Ajv2020 from 'ajv/dist/2020.js'
+import { digest } from '../src/knowledge/plan.mjs'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const bin = path.join(root, 'bin/atelier.mjs')
+const cli = (cwd, args, options = {}) => spawnSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8', ...options })
+const schema = JSON.parse(fs.readFileSync(path.join(root, 'contracts/atelier-check-result.v1.schema.json'), 'utf8'))
+const validate = new Ajv2020({ strict: false, allErrors: true }).compile(schema)
+const git = (dir, args) => {
+  const run = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  return run.stdout
+}
+
+function workspace(t) {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-check-changed-'))
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }))
+  const dir = path.join(temporary, 'workspace')
+  const initialized = cli(root, ['init', '--template', 'knowledge-workspace', '--target', dir])
+  assert.equal(initialized.status, 0, initialized.stderr)
+  for (const args of [['init', '-q'], ['config', 'user.email', 'fixture@example.invalid'], ['config', 'user.name', 'Fixture'], ['add', '-A'], ['commit', '-qm', 'seed']]) git(dir, args)
+  return { dir, temporary }
+}
+const result = (run) => {
+  const parsed = JSON.parse(run.stdout)
+  assert.equal(validate(parsed), true, JSON.stringify(validate.errors))
+  return parsed
+}
+const fileState = (dir) => {
+  const out = []
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(current, entry.name)
+      if (entry.name === '.git') {
+        out.push([full, digest(fs.readFileSync(path.join(full, 'index')))])
+        continue
+      }
+      if (entry.isDirectory()) walk(full)
+      else out.push([full, digest(fs.readFileSync(full))])
+    }
+  }
+  walk(dir)
+  return JSON.stringify(out)
+}
+const breakTelescope = (dir) => {
+  const telescope = path.join(dir, 'records/telescope.md')
+  fs.writeFileSync(telescope, fs.readFileSync(telescope, 'utf8').replace('      - "loan:inspection"', '      - "loan:repair-forecast"'))
+  return telescope
+}
+const bindConstraints = (dir) => {
+  const sha256 = digest(fs.readFileSync(path.join(dir, 'knowledge-plan.json')))
+  fs.writeFileSync(path.join(dir, 'knowledge-constraints.json'), `${JSON.stringify({ schema: 'atelier-knowledge-constraints@v1', plan: { sha256 }, scope: { statuses: ['active'] },
+    predicates: [{ predicate: 'depends_on', closure: 'closed', untagged: 'refuse', external: 'unevaluated' }] }, null, 2)}\n`)
+}
+
+test('a clean workspace is ok, and the check writes nothing', t => {
+  const w = workspace(t)
+  const before = fileState(w.dir)
+  const run = cli(w.dir, ['check', '--changed', '--json'])
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  const report = result(run)
+  assert.equal(report.verdict, 'ok')
+  assert.deepEqual(report.changed, { source: 'working-tree', count: 0 })
+  assert.equal(report.checks.constraints, 'not-configured')
+  assert.equal(fileState(w.dir), before)
+})
+
+test('a violation in a changed file is shown; one elsewhere is counted but never shown', t => {
+  const w = workspace(t)
+  bindConstraints(w.dir)
+  git(w.dir, ['add', '-A'])
+  git(w.dir, ['commit', '-qm', 'constraints'])
+  const telescope = breakTelescope(w.dir)
+
+  const derived = cli(w.dir, ['check', '--changed', '--json'])
+  assert.equal(derived.status, 1)
+  const shown = result(derived)
+  assert.equal(shown.verdict, 'findings')
+  assert.equal(shown.changed.count, 1)
+  assert.ok(shown.findings.some((f) => f.code === 'knowledge-constraint-unmapped-edge' && f.node === 'loan:blue-telescope'))
+
+  const other = path.join(w.dir, 'records/forecast.md')
+  const elsewhere = cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: `${other}\n` })
+  assert.equal(elsewhere.status, 1, 'an error anywhere still fails the check')
+  const hidden = result(elsewhere)
+  assert.deepEqual(hidden.findings, [])
+  assert.ok(hidden.omitted.outsideChangedSet >= 1)
+  assert.doesNotMatch(elsewhere.stdout, /blue-telescope/)
+
+  const listFile = path.join(w.temporary, 'changed.txt')
+  fs.writeFileSync(listFile, `records/telescope.md\n`)
+  const fromFile = result(cli(w.dir, ['check', '--changed', '--json', '--paths-from', listFile]))
+  assert.equal(fromFile.changed.source, 'input')
+  assert.ok(fromFile.findings.some((f) => f.node === 'loan:blue-telescope'))
+  assert.ok(fs.existsSync(telescope))
+})
+
+test('paths outside the project, NUL bytes, conflicting inputs and unknown options refuse with exit 2', t => {
+  const w = workspace(t)
+  const cases = [
+    [['check', '--changed', '--json', '--stdin'], { input: '/etc/passwd\n' }],
+    [['check', '--changed', '--json', '--stdin'], { input: '../../outside.md\n' }],
+    [['check', '--changed', '--json', '--stdin'], { input: 'records/a\0b.md\n' }],
+    [['check', '--changed', '--json', '--stdin', '--paths-from', 'x.txt'], {}],
+    [['check', '--changed', '--json', '--network'], {}],
+    [['check', '--json'], {}],
+  ]
+  for (const [args, options] of cases) {
+    const run = cli(w.dir, args, options)
+    assert.equal(run.status, 2, `${args.join(' ')}: ${run.stdout}`)
+    const report = result(run)
+    assert.equal(report.verdict, 'refused')
+    assert.ok(report.refusal)
+  }
+})
+
+test('the same invocation works from a plain shell, a git hook and a generic subprocess harness', { skip: process.platform === 'win32' }, t => {
+  const w = workspace(t)
+  bindConstraints(w.dir)
+  git(w.dir, ['add', '-A'])
+  git(w.dir, ['commit', '-qm', 'constraints'])
+  breakTelescope(w.dir)
+  const node = process.execPath
+
+  const shell = spawnSync('/bin/sh', ['-c', `printf 'records/telescope.md\\n' | "${node}" "${bin}" check --changed --stdin --json`], { cwd: w.dir, encoding: 'utf8' })
+  const viaShell = result(shell)
+
+  const hook = path.join(w.dir, '.git/hooks/pre-commit')
+  const out = path.join(w.temporary, 'hook-out.json')
+  fs.writeFileSync(hook, `#!/bin/sh\nprintf 'records/telescope.md\\n' | "${node}" "${bin}" check --changed --stdin --json > "${out}"\nexit 0\n`, { mode: 0o755 })
+  git(w.dir, ['add', 'records/telescope.md'])
+  spawnSync('git', ['-C', w.dir, 'commit', '-qm', 'probe'], { encoding: 'utf8' })
+  const viaHook = JSON.parse(fs.readFileSync(out, 'utf8'))
+
+  const harness = spawnSync(node, ['-e', `
+    const { spawnSync } = require('node:child_process')
+    const run = spawnSync(process.execPath, [${JSON.stringify(bin)}, 'check', '--changed', '--stdin', '--json'], { input: 'records/telescope.md\\n', encoding: 'utf8' })
+    process.stdout.write(run.stdout)
+  `], { cwd: w.dir, encoding: 'utf8' })
+  const viaHarness = result(harness)
+
+  for (const report of [viaShell, viaHook, viaHarness]) {
+    assert.equal(report.verdict, 'findings')
+    assert.ok(report.findings.some((f) => f.code === 'knowledge-constraint-unmapped-edge'))
+  }
+  assert.deepEqual(viaShell.findings, viaHarness.findings)
+})
+
+test('graph --validate writes nothing, passes a valid unsynced edit, and fails only on errors', t => {
+  const w = workspace(t)
+  const built = cli(w.dir, ['graph'])
+  assert.equal(built.status, 0, built.stderr)
+  const forecast = path.join(w.dir, 'records/forecast.md')
+  fs.writeFileSync(forecast, fs.readFileSync(forecast, 'utf8').replace('title: "Replacement cap forecast"', 'title: "Replacement cap forecast, revised"'))
+  const before = fileState(w.dir)
+  assert.notEqual(cli(w.dir, ['graph', '--check']).status, 0, 'the committed artifact is stale')
+  const valid = cli(w.dir, ['graph', '--validate'])
+  assert.equal(valid.status, 0, valid.stderr)
+  assert.match(valid.stdout, /validated, not written/)
+  assert.equal(fileState(w.dir), before)
+
+  fs.writeFileSync(forecast, fs.readFileSync(forecast, 'utf8').replace('status: "active"', 'status: "active"\n  relations:\n    depends_on:\n      - "loan:nowhere"'))
+  const broken = cli(w.dir, ['graph', '--validate'])
+  assert.equal(broken.status, 1)
+  assert.match(broken.stderr, /loan:nowhere/)
+  assert.equal(cli(w.dir, ['graph', '--validate', '--check']).status, 2)
+})

@@ -1,0 +1,33 @@
+{
+  "schema": "atelier-check-result@v1",
+  "verdict": "findings",
+  "changed": {
+    "source": "input",
+    "count": 1
+  },
+  "checks": {
+    "graph": "ran",
+    "structure": "ran",
+    "constraints": "ran",
+    "boundary": "ran"
+  },
+  "findings": [
+    {
+      "severity": "error",
+      "code": "knowledge-constraint-unmapped-edge",
+      "path": null,
+      "node": "loan:blue-telescope",
+      "message": "loan:blue-telescope: depends_on edge to loan:repair-forecast matches no mapping the plan declares for depends_on",
+      "source": "raw text"
+    }
+  ],
+  "counts": {
+    "errors": 1,
+    "warnings": 0
+  },
+  "omitted": {
+    "outsideChangedSet": 0,
+    "deferredToCommitGate": 0
+  },
+  "authority": "Feedback after a write. It cannot undo one. The git hooks and CI remain the enforcement authority."
+}

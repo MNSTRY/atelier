@@ -1,0 +1,20 @@
+{
+  "schema": "atelier-check-result@v1",
+  "verdict": "ok",
+  "changed": {
+    "source": "working-tree",
+    "count": 2
+  },
+  "checks": {
+    "graph": "ran",
+    "structure": "ran",
+    "constraints": "not-configured",
+    "boundary": "ran"
+  },
+  "findings": [],
+  "counts": {
+    "errors": 0,
+    "warnings": 0
+  },
+  "authority": "Feedback after a write. It cannot undo one. The git hooks and CI remain the enforcement authority."
+}

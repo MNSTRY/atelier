@@ -456,4 +456,12 @@ was settled by putting the label on standard error.
   the plan schema in the compatibility corpus, and an example constraints file
   in the `knowledge-workspace` template (template files are digest-pinned, so
   that needs the template upgrade path).
-- **Phases 3 and 4:** not started.
+- **Phase 3:** implemented: `atelier graph --validate`, `atelier boundary
+  check --working-tree` and `--offline`, `atelier check --changed` with the
+  `atelier-check-result@v1` contract, the host-neutral guide, and the skill
+  instruction. Deviations: working-tree mode writes a temporary index and
+  Git's object store (never the real index or any source file); attribution
+  findings are deferred to the commit gate because they cannot be settled
+  offline; and an error outside the changed set still fails the check, with
+  only its count shown. No timing ceiling has been measured yet.
+- **Phase 4:** not started.

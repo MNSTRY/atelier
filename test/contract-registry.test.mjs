@@ -15,6 +15,12 @@ const INVALID_EXPECTATIONS = new Map([
   ...['campaign', 'hypothesis', 'request', 'source', 'bundle', 'assessment', 'decision', 'withdrawal', 'feedback', 'legacy-assessment', 'ledger', 'handoff'].map(shape => [`atelier-inquiry-${shape}`, new Map([['document.json', /must NOT have additional properties/]])]),
   ['atelier-boundary-delegations', new Map([['push-operation.v1.json', /operations.*must be equal to one of the allowed values/], ['unsigned.v1.json', /signature.*must be object/], ['authority-key.v1.json', /must NOT have additional properties/]])],
   ['atelier-boundary-owner-keys', new Map([['wrong-curve.v1.json', /crv.*must be equal to constant/], ['wrong-algorithm.v1.json', /algorithm.*must be equal to constant/]])],
+  ['check-result', new Map([
+    ['unknown-verdict.v1.json', /\/verdict must be equal to one of the allowed values/],
+    ['source-text-field.v1.json', /\/findings\/0 must NOT have additional properties/],
+    ['missing-omitted.v1.json', /must have required property 'omitted'/],
+    ['unknown-check.v1.json', /\/checks must NOT have additional properties/],
+  ])],
   ['knowledge-constraints', new Map([
     ['wrong-schema-const.v1.json', /\/schema must be equal to constant/],
     ['unknown-top-level-field.v1.json', /must NOT have additional properties/],
