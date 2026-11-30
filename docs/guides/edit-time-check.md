@@ -29,9 +29,11 @@ printf 'records/telescope.md\n' | atelier check --changed --stdin --json
 atelier check --changed --paths-from changed.txt --json
 ```
 
-Paths are data. They are resolved against the current directory, must sit
-inside the project config folder or a managed repo, and are never passed to a
-shell. Any other input refuses.
+Paths are data, one per line, read exactly: leading and trailing spaces are
+part of a name, and a padded line that names no file falls back to its
+trimmed form only when that file exists. Paths are resolved against the
+current directory, must sit inside the project config folder or a managed
+repo, and are never passed to a shell. Any other input refuses.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -57,7 +59,9 @@ The check writes nothing to the project. Git runs without optional locks, so
 it never refreshes or locks the real index while a commit is in progress, and
 never fetches missing objects. The boundary part judges a temporary copy of
 the index in the operating system's temporary folder, with its own object
-directory, and removes it when it finishes.
+directory, and removes it when it finishes. A run killed by a signal cannot
+clean up; the next run removes what it left. Shown messages have this
+machine's absolute paths replaced by the project and repo names.
 
 ## Wiring it into a harness
 

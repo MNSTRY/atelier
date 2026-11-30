@@ -332,6 +332,13 @@ test('with --staged, a rule file that differs from the index is an error, and in
   assert.ok(knowledgeConstraintFindings(w.project, { staged: true }).some((f) => f.code === 'knowledge-rules-unstaged'))
   fs.writeFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), saved)
 
+  // Stat-dirty but identical: not unstaged, and the probe never rewrites the index.
+  const future = new Date(Date.now() + 60_000)
+  fs.utimesSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), future, future)
+  const indexBefore = fs.readFileSync(path.join(w.dir, '.git/index'))
+  assert.ok(!knowledgeConstraintFindings(w.project, { staged: true }).some((f) => f.code === 'knowledge-rules-unstaged'))
+  assert.ok(fs.readFileSync(path.join(w.dir, '.git/index')).equals(indexBefore), 'the index is byte-identical')
+
   // A hook for another repository exports its own Git variables; they are not used here.
   const expected = knowledgeConstraintFindings(w.project, { staged: true }).map((f) => f.code)
   assert.ok(expected.includes('knowledge-constraint-unmapped-edge'))

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -826,6 +826,31 @@ test('working-tree mode writes no object and no index bytes, even with stale sta
   assert.deepEqual(objects(), objectsBefore, 'no blob reaches the repository object store')
   assert.ok(fs.readFileSync(path.join(privateRepo, '.git/index')).equals(indexBefore), 'the real index is byte-identical')
   assert.deepEqual(workingTreeIndexDirs(), before, 'temporary indexes and object stores are removed')
+})
+
+test('working-tree mode removes temp state a killed run left, and only that', () => {
+  const { project: cfg, policy, privateRepo } = makeWorkspace()
+  writeDoc(privateRepo, 'doc.md', 'mnstry-private-author:doc', 'private')
+  git(privateRepo, ['add', 'doc.md'])
+  git(privateRepo, ['commit', '-m', 'seed'])
+  const finished = spawnSync(process.execPath, ['-e', ''])
+  const make = (owner) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-working-tree-index-'))
+    if (owner !== null) fs.writeFileSync(path.join(dir, 'owner.pid'), `${owner}\n`)
+    fs.writeFileSync(path.join(dir, 'index'), 'left behind')
+    return dir
+  }
+  const abandoned = make(finished.pid)
+  const live = make(process.ppid)
+  const unowned = make(null)
+  try {
+    checkBoundaryPolicy({ project: cfg, policy, actor: 'author', workingTree: true })
+    assert.equal(fs.existsSync(abandoned), false, 'a dead owner\'s directory is removed')
+    assert.equal(fs.existsSync(live), true, 'a running owner\'s directory is kept')
+    assert.equal(fs.existsSync(unowned), true, 'a directory without an owner file is never touched')
+  } finally {
+    for (const dir of [abandoned, live, unowned]) fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('working-tree mode skips git-ignored files', () => {

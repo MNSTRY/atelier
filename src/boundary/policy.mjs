@@ -448,6 +448,45 @@ function stagedTargets(project, hookIndex, gitExecutable = 'git') {
   return { targets, unresolved: null }
 }
 
+const WORKING_TREE_PREFIX = 'atelier-working-tree-index-'
+const WORKING_TREE_OWNER = 'owner.pid'
+
+// A run killed by a signal cannot clean up after itself. The next run removes
+// what such runs left: only directories with this prefix that this user owns,
+// that carry an owner file, and whose owner process no longer exists. Nothing
+// else in the temporary folder is touched.
+function removeAbandonedWorkingTreeIndexes() {
+  const temporary = os.tmpdir()
+  let names
+  try {
+    names = fs.readdirSync(temporary)
+  } catch {
+    return
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null
+  for (const name of names) {
+    if (!name.startsWith(WORKING_TREE_PREFIX)) continue
+    const dir = path.join(temporary, name)
+    try {
+      const stat = fs.lstatSync(dir)
+      if (!stat.isDirectory() || (uid !== null && stat.uid !== uid)) continue
+      const owner = fs.lstatSync(path.join(dir, WORKING_TREE_OWNER))
+      if (!owner.isFile()) continue
+      const pid = Number(fs.readFileSync(path.join(dir, WORKING_TREE_OWNER), 'utf8'))
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) continue
+      try {
+        process.kill(pid, 0)
+        continue // still running
+      } catch (error) {
+        if (error?.code !== 'ESRCH') continue
+      }
+      fs.rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // Unreadable or already gone: leave it.
+    }
+  }
+}
+
 /**
  * Working-tree targets (RFC-0001 phase 3): each managed repo is judged through
  * a temporary copy of its index with every tracked, changed and untracked
@@ -455,7 +494,8 @@ function stagedTargets(project, hookIndex, gitExecutable = 'git') {
  * to a temporary object directory that reads the repository's store as an
  * alternate, Git takes no optional locks and never fetches lazily, so the real
  * index, object store and network are untouched. Everything temporary is
- * removed by cleanup(), on a throw here, or when the process exits.
+ * removed by cleanup(), on a throw here, or when the process exits normally;
+ * what a run killed by a signal leaves is removed by the next run.
  */
 function workingTreeTargets(project, gitExecutable = 'git') {
   const repos = managedRepos(project)
@@ -469,6 +509,7 @@ function workingTreeTargets(project, gitExecutable = 'git') {
     for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
   }
   process.on('exit', cleanup)
+  removeAbandonedWorkingTreeIndexes()
   const quiet = { ...sanitizedGitEnvironment(), GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' }
   try {
     for (const repo of repos) {
@@ -483,8 +524,9 @@ function workingTreeTargets(project, gitExecutable = 'git') {
         targets.set(repo, { root: repo.path, indexFile: null, skip: true })
         continue
       }
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-working-tree-index-'))
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), WORKING_TREE_PREFIX))
       dirs.push(dir)
+      fs.writeFileSync(path.join(dir, WORKING_TREE_OWNER), `${process.pid}\n`, { flag: 'wx', mode: 0o600 })
       const indexFile = path.join(dir, 'index')
       const objectDir = path.join(dir, 'objects')
       fs.mkdirSync(objectDir)

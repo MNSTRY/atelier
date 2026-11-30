@@ -90,6 +90,9 @@ function canonical(file) {
   }
 }
 
+// Present means any entry, including a dangling symlink.
+const present = (file) => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined
+
 const inside = (root, file) => {
   const rel = path.relative(root, file)
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
@@ -154,37 +157,56 @@ function run(argv) {
     if (input) {
       changed = new Set()
       for (const line of input) {
-        const file = canonical(path.resolve(process.cwd(), line))
+        // Exact first: spaces can be part of a name. A padded line that names
+        // no file falls back to its trimmed form when that one exists.
+        const trimmed = line.trim()
+        const exists = (name) => fs.lstatSync(path.resolve(process.cwd(), name), { throwIfNoEntry: false }) !== undefined
+        const chosen = trimmed !== line && trimmed && !exists(line) && exists(trimmed) ? trimmed : line
+        const file = canonical(path.resolve(process.cwd(), chosen))
         if (!roots.some((root) => inside(canonical(root), file))) throw new Refusal('a changed path is outside the project')
         changed.add(file)
       }
     } else changed = changedFromWorkingTree([...new Set(roots)])
     const result = { ...base, changed: { source: input ? 'input' : 'working-tree', count: changed.size } }
 
+    // Shown messages never carry this machine's absolute paths.
+    const labels = [[project.configDir, '.'], ...repos.map((repo) => [repo.path, repo.name]), [os.homedir(), '~']]
+      .flatMap(([from, to]) => [[path.resolve(from), to], [canonical(from), to]])
+      .filter(([from]) => from && from !== path.sep)
+      .sort((a, b) => b[0].length - a[0].length)
+    const redact = (message) => labels.reduce((text, [from, to]) => text.split(from).join(to), String(message))
     const repoByName = new Map(repos.map((repo) => [repo.name, repo]))
     const all = []
-    // A finding is about the files it names. One that names no file is always shown.
-    const add = (item, absolutes) => all.push({ ...item, absolutes: [absolutes].flat().filter(Boolean).map(canonical) })
+    // A finding is shown when a file it is about is in the changed set. One
+    // that is about no file at all (a broken policy, an unreadable repo) is
+    // always shown. One that is about a record or file this check cannot
+    // place (an external repo, an unrecognised path) is counted, never shown.
+    const add = (item, files = [], { anchored = false } = {}) => {
+      const located = [files].flat().filter((file) => file && file.absolute).map((file) => ({ display: file.display ?? null, absolute: canonical(file.absolute) }))
+      all.push({ ...item, files: located, anchored: anchored || located.length > 0 })
+    }
+    const at = (absolute, display = null) => (absolute ? { absolute, display } : null)
     const graph = buildGraph(project)
     const nodePath = new Map(graph.nodes.map((node) => [node.id, repoByName.get(node.repo) ? path.join(repoByName.get(node.repo).path, node.path) : null]))
     for (const message of graph.errors) {
       const named = graphErrorPaths(message, repoByName)
-      add({ severity: 'error', code: 'graph-invalid', message, path: named[0]?.display ?? null }, named.map((item) => item.absolute))
+      const anchored = /^duplicate kg\.id /.test(message) || /^[^/:\s]+\/[^:]+:/.test(message)
+      add({ severity: 'error', code: 'graph-invalid', message, path: named[0]?.display ?? null }, named, { anchored })
     }
     result.checks.graph = 'ran'
     if (!graph.errors.length) {
       for (const finding of inspectGraphStructure(graph)) {
-        for (const id of finding.nodes) add({ severity: 'warning', code: finding.code, message: finding.message, node: id, path: null }, nodePath.get(id) ?? null)
+        for (const id of finding.nodes) add({ severity: 'warning', code: finding.code, message: finding.message, node: id, path: null }, at(nodePath.get(id)), { anchored: true })
       }
       result.checks.structure = 'ran'
     } else result.checks.structure = 'skipped-graph-invalid'
 
     const constraints = knowledgeConstraintFindings(project)
-    result.checks.constraints = constraints.length || fs.existsSync(path.join(project.configDir, DEFAULT_CONSTRAINTS_FILE)) ? 'ran' : 'not-configured'
+    result.checks.constraints = constraints.length || present(path.join(project.configDir, DEFAULT_CONSTRAINTS_FILE)) ? 'ran' : 'not-configured'
     for (const finding of constraints) {
       const files = RULE_PAIR_CODES.has(finding.code) ? [DEFAULT_CONSTRAINTS_FILE, DEFAULT_PLAN_FILE] : finding.path ? [finding.path] : []
-      const absolutes = finding.node ? [nodePath.get(finding.node)] : files.map((file) => path.join(project.configDir, file))
-      add({ severity: finding.severity, code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ?? null }, absolutes)
+      const located = finding.node ? [at(nodePath.get(finding.node))] : files.map((file) => at(path.join(project.configDir, file), finding.path ?? file))
+      add({ severity: finding.severity, code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ?? null }, located, { anchored: Boolean(finding.node || files.length) })
     }
 
     const loaded = loadBoundaryPolicy(project)
@@ -198,14 +220,14 @@ function run(argv) {
         if (finding.code === 'knowledge-graph-invalid') continue // already reported above
         const repo = finding.repo ? repoByName.get(finding.repo) : null
         const absolute = repo && finding.path ? path.join(repo.path, finding.path) : null
-        add({ severity: finding.severity === 'error' ? 'error' : 'warning', code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ? `${finding.repo ?? ''}/${finding.path}` : null }, absolute)
+        add({ severity: finding.severity === 'error' ? 'error' : 'warning', code: finding.code, message: finding.message, node: finding.node ?? null, path: finding.path ? `${finding.repo ?? ''}/${finding.path}` : null }, at(absolute), { anchored: Boolean(finding.path || finding.node) })
       }
       result.checks.boundary = 'ran'
-    } else if (fs.existsSync(loaded.policyPath)) {
+    } else if (present(loaded.policyPath)) {
       // Present but unreadable is not "not configured": the edit may have broken
       // it. Always shown, because it switches off the whole boundary check.
       result.checks.boundary = 'invalid'
-      add({ severity: 'error', code: 'boundary-policy-invalid', message: 'the boundary policy could not be read; the boundary check did not run', path: path.relative(project.configDir, loaded.policyPath).split(path.sep).join('/') }, null)
+      add({ severity: 'error', code: 'boundary-policy-invalid', message: 'the boundary policy could not be read; the boundary check did not run', path: path.relative(project.configDir, loaded.policyPath).split(path.sep).join('/') })
     } else result.checks.boundary = 'not-configured'
 
     // Every error counts toward the verdict, wherever it is: a clean committed
@@ -215,8 +237,9 @@ function run(argv) {
     for (const item of all) {
       if (item.severity === 'error') result.counts.errors += 1
       else if (item.severity === 'warning') result.counts.warnings += 1
-      if (!item.absolutes.length || item.absolutes.some((file) => changed.has(file))) {
-        result.findings.push({ severity: item.severity, code: item.code, path: item.path ?? null, node: item.node ?? null, message: item.message ?? null })
+      const touched = item.files.find((file) => changed.has(file.absolute))
+      if (!item.anchored || touched) {
+        result.findings.push({ severity: item.severity, code: item.code, path: touched?.display ?? item.path ?? null, node: item.node ?? null, message: item.message == null ? null : redact(item.message) })
       } else if (item.severity === 'error' || item.severity === 'warning') {
         result.omitted.outsideChangedSet += 1
         omittedCodes.add(item.code)
@@ -230,8 +253,5 @@ function run(argv) {
     emit({ ...base, refusal: error instanceof Refusal ? error.message : 'the check could not run' }, json)
   }
 }
-
-// An interrupted run still removes its temporary index (cleanup runs on exit).
-for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(128 + os.constants.signals[signal]))
 
 run(process.argv.slice(2))

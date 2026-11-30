@@ -465,7 +465,8 @@ was settled by putting the label on standard error.
   new blobs go to a temporary object directory that reads the repository's
   store as an alternate, with optional locks and lazy fetching off, so the
   real index, object store and network are untouched; everything temporary is
-  removed on completion, on a throw, or at process exit. Deviations:
+  removed on completion, on a throw, or at normal process exit, and what a run
+  killed by a signal leaves is removed by the next run. Deviations:
   attribution findings are deferred to the commit gate because they cannot be
   settled offline; and an error outside the changed set still fails the check,
   with its count and code shown but not its file. A finding that names no

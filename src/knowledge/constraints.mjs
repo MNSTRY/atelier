@@ -281,13 +281,25 @@ function stagedRuleChanges(project, gitExecutable, env) {
 
 // Rule files whose working-tree copy differs from the index (edited or deleted
 // but not staged). The gate reads rules from the working tree, so for these it
-// would judge rules other than the ones being committed.
+// would judge rules other than the ones being committed. Blob ids are compared
+// (`hash-object` without -w applies the same filters and writes nothing);
+// `git diff` would refresh, and so rewrite, the index.
 function unstagedRuleFiles(project, gitExecutable, env) {
-  const tracked = gitLines(gitExecutable, ['-C', project.configDir, 'ls-files', '-z', '--', ...RULE_FILES], env)
-  const files = tracked.out.split('\0').filter(Boolean)
-  if (!files.length) return []
-  const dirty = gitLines(gitExecutable, ['-C', project.configDir, 'diff', '--name-only', '-z', '--relative', '--no-renames', '--', ...files], env)
-  return dirty.out.split('\0').filter(Boolean).sort()
+  const staged = gitLines(gitExecutable, ['-C', project.configDir, 'ls-files', '-s', '-z', '--', ...RULE_FILES], env)
+  const dirty = []
+  for (const entry of staged.out.split('\0').filter(Boolean)) {
+    const match = /^(\d+) ([0-9a-f]+) (\d)\t(.+)$/s.exec(entry)
+    if (!match || match[3] !== '0') continue
+    const [, mode, blob, , file] = match
+    if (mode !== '100644' && mode !== '100755') continue
+    if (!fs.existsSync(path.join(project.configDir, file))) {
+      dirty.push(file)
+      continue
+    }
+    const hashed = gitLines(gitExecutable, ['-C', project.configDir, 'hash-object', '--', file], env)
+    if (!hashed.ok || hashed.out.trim() !== blob) dirty.push(file)
+  }
+  return dirty.sort()
 }
 
 /**

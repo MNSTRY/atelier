@@ -179,6 +179,12 @@ test('graph --validate writes nothing, passes a valid unsynced edit, and fails o
 test('a boundary policy that is present but unreadable is an error, never "not configured"', t => {
   const w = workspace(t)
   const policy = path.join(w.dir, 'boundary-policy.v1.json')
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(path.join(w.temporary, 'nowhere.json'), policy)
+    const dangling = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/forecast.md\n' }))
+    assert.equal(dangling.checks.boundary, 'invalid', 'a dangling symlink is present, not absent')
+    fs.rmSync(policy)
+  }
   fs.writeFileSync(policy, '{ broken')
   const run = cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/forecast.md\n' })
   assert.equal(run.status, 1, run.stdout)
@@ -219,4 +225,8 @@ test('errors caused by the changed file are shown: duplicate ids, a re-bound pla
   breakTelescope(w.dir)
   const hidden = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: 'records/forecast.md\n' }))
   assert.ok(hidden.omitted.codes.includes('knowledge-constraint-unmapped-edge'), JSON.stringify(hidden.omitted))
+
+  // A padded line that names no file falls back to the trimmed name.
+  const padded = result(cli(w.dir, ['check', '--changed', '--json', '--stdin'], { input: '  records/telescope.md  \n' }))
+  assert.ok(padded.findings.some((f) => f.code === 'knowledge-constraint-unmapped-edge'), JSON.stringify(padded))
 })
