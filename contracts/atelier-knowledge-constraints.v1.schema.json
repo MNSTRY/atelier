@@ -37,7 +37,7 @@
           "type": "object"
         }
       },
-      "description": "The exact bytes of the bound knowledge plan. A different plan makes these constraints stale, and stale constraints refuse."
+      "description": "The SHA-256 of the bound knowledge plan's bytes, with CRLF line endings read as LF so every checkout binds to the same plan. A different plan makes these constraints stale, and stale constraints refuse."
     },
     "scope": {
       "type": "object",

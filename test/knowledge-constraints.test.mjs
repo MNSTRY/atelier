@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { buildCanonicalGraph, createGraphFileCache } from '../src/graph/graph.mjs'
@@ -261,6 +261,33 @@ test('a plan edit makes bound constraints stale; an explicit --constraints file 
   assert.equal(JSON.parse(stale.stdout).constraints.status, 'stale')
 })
 
+test('the plan binding reads CRLF line endings as LF, so a Windows checkout binds to the same plan, and stale names the current digest', t => {
+  const w = gitWorkspace(t)
+  w.write(closed())
+  const planFile = path.join(w.dir, 'knowledge-plan.json')
+  const lf = fs.readFileSync(planFile)
+  assert.ok(!lf.includes('\r\n'), 'the template plan is LF')
+  const crlf = Buffer.from(lf.toString('latin1').replace(/\n/g, '\r\n'), 'latin1')
+  fs.writeFileSync(planFile, crlf)
+  // The digest bound on an LF checkout holds for the CRLF copy, in every consumer.
+  const check = cli(w.dir, ['knowledge', 'check'])
+  assert.equal(check.status, 0, check.stdout)
+  assert.equal(JSON.parse(check.stdout).constraints.status, 'satisfied')
+  assert.deepEqual(knowledgeConstraintFindings(w.project), [])
+  const changed = cli(w.dir, ['check', '--changed', '--json'])
+  assert.equal(changed.status, 0, changed.stdout)
+  assert.equal(JSON.parse(changed.stdout).verdict, 'ok')
+  // A digest of the raw CRLF bytes is not the binding; the stale message names the one that is.
+  w.write({ ...closed(), plan: { sha256: digest(crlf) } })
+  const report = JSON.parse(cli(w.dir, ['knowledge', 'check']).stdout).constraints
+  assert.equal(report.status, 'stale')
+  assert.match(report.errors[0], new RegExp(`\\(current plan digest: ${w.sha256}\\)$`))
+  // A lone CR is content, not a line ending: it changes the binding.
+  fs.writeFileSync(planFile, Buffer.concat([lf.subarray(0, lf.length - 1), Buffer.from('\r\n\r')]))
+  w.write(closed())
+  assert.equal(JSON.parse(cli(w.dir, ['knowledge', 'check']).stdout).constraints.status, 'stale')
+})
+
 test('a constraints symlink is not followed', { skip: process.platform === 'win32' }, t => {
   const w = workspace(t)
   w.write(closed(), 'real.json')
@@ -406,7 +433,7 @@ test('gate findings refuse a malformed, stale or plan-less constraints document'
 
 test('atelier boundary check output is unchanged without constraints and carries their findings with them', t => {
   const w = gitWorkspace(t)
-  const direct = spawnSync(process.execPath, ['--input-type=module', '-e', `import { runBoundaryCheckCommand } from ${JSON.stringify(path.join(root, 'src/boundary/policy.mjs'))}; runBoundaryCheckCommand(['--json'])`], { cwd: w.dir, encoding: 'utf8' })
+  const direct = spawnSync(process.execPath, ['--input-type=module', '-e', `import { runBoundaryCheckCommand } from ${JSON.stringify(pathToFileURL(path.join(root, 'src/boundary/policy.mjs')).href)}; runBoundaryCheckCommand(['--json'])`], { cwd: w.dir, encoding: 'utf8' })
   const viaCli = cli(w.dir, ['boundary', 'check', '--json'])
   assert.equal(viaCli.stdout, direct.stdout)
   assert.equal(viaCli.status, direct.status)

@@ -81,7 +81,7 @@ else try {
       )
     )
   } else {
-    const { plan, sha256 } = readKnowledgePlan(project, args.plan)
+    const { plan, sha256, bindingSha256 } = readKnowledgePlan(project, args.plan)
     const cache = createGraphFileCache()
     const graph = buildCanonicalGraph(project, { fileCache: cache })
     if (command === 'check') {
@@ -115,7 +115,7 @@ else try {
               sha256: bound.sha256,
               ...inspectKnowledgeConstraints({
                 plan,
-                planSha256: sha256,
+                planSha256: bindingSha256,
                 constraints: bound.constraints,
                 graph,
               }),
@@ -154,7 +154,7 @@ else try {
         if (bound) {
           const report = inspectKnowledgeConstraints({
             plan,
-            planSha256: sha256,
+            planSha256: bindingSha256,
             constraints: bound.constraints,
             graph,
           })

@@ -50,10 +50,14 @@ The ids above refer to the invented equipment-loans plan in the
 
 ## The plan binding
 
-`plan.sha256` is the SHA-256 of the exact bytes of the knowledge plan. If the
-plan changes, the constraints are **stale** and the check refuses until
-someone reviews them against the new plan and updates the digest. This keeps a
-rule from silently applying to a concept whose definition changed.
+`plan.sha256` is the SHA-256 of the knowledge plan's bytes, with CRLF line
+endings read as LF. A Windows checkout under `core.autocrlf` therefore binds to
+the same plan as a macOS or Linux one. When the file has LF line endings, the
+value is what `shasum -a 256 knowledge-plan.json` prints; on any platform, the
+stale message names the current digest. If the plan changes, the constraints
+are **stale** and the check refuses until someone reviews them against the new
+plan and updates the digest. This keeps a rule from silently applying to a concept whose
+definition changed.
 
 ## Scope
 

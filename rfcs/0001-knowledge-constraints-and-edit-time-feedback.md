@@ -128,9 +128,11 @@ config key. A workspace without the file behaves exactly as today.
 }
 ```
 
-**Binding.** `plan.sha256` pins the exact plan bytes. If the plan changes, the
-constraints file is stale and the check refuses until it is re-bound. This
-keeps a constraint from silently applying to a redefined concept.
+**Binding.** `plan.sha256` pins the plan bytes, with CRLF line endings read
+as LF so a checkout under `core.autocrlf` binds to the same plan. If the plan
+changes, the constraints file is stale and the check refuses until it is
+re-bound; the stale message names the current digest. This keeps a constraint
+from silently applying to a redefined concept.
 
 **`predicates[].closure: "closed"`.** For that predicate, the union of the
 plan's mappings is the allowed set. A declared edge in scope whose endpoint

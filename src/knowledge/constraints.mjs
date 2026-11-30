@@ -106,7 +106,9 @@ export function unreadableConstraintsReport(message) {
 
 /**
  * Evaluate constraints against a canonical graph. Pure: reads its arguments
- * and returns a report. `planSha256` is the digest of the plan's raw bytes.
+ * and returns a report. `planSha256` is the plan's binding digest: the SHA-256
+ * of its bytes with CRLF line endings read as LF (`bindingSha256` from
+ * readKnowledgePlan), so the binding holds across platforms.
  *
  * status: 'invalid' (document or references malformed), 'stale' (bound to a
  * different plan), 'unevaluated' (the graph itself has errors), 'violated',
@@ -118,7 +120,7 @@ export function inspectKnowledgeConstraints({ plan, planSha256, constraints, gra
   const shapeErrors = validateJsonSchema(schema, constraints)
   if (shapeErrors.length) return result('invalid', { errors: shapeErrors })
   if (constraints.plan.sha256 !== planSha256) {
-    return result('stale', { errors: ['constraints are bound to a different knowledge plan; review them against the current plan and re-bind plan.sha256'] })
+    return result('stale', { errors: [`constraints are bound to a different knowledge plan; review them against the current plan before re-binding plan.sha256 (current plan digest: ${planSha256})`] })
   }
   const errors = validateKnowledgeConstraints(constraints, plan)
   if (errors.length) return result('invalid', { errors })
@@ -353,7 +355,7 @@ export function knowledgeConstraintFindings(project, { staged = false, gitExecut
     return findings
   }
   const graph = buildCanonicalGraph(project)
-  const report = inspectKnowledgeConstraints({ plan: source.plan, planSha256: source.sha256, constraints: bound.constraints, graph })
+  const report = inspectKnowledgeConstraints({ plan: source.plan, planSha256: source.bindingSha256, constraints: bound.constraints, graph })
   if (report.ok) return findings
   // Never left to the gate's own graph check: --staged-only turns that off.
   if (report.status === 'unevaluated') {
