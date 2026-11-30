@@ -246,6 +246,9 @@
     "./graph": {
       "tier": "stable"
     },
+    "./graph/structure": {
+      "tier": "beta"
+    },
     "./graph-workspace": {
       "tier": "beta"
     },

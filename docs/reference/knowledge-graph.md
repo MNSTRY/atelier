@@ -235,6 +235,27 @@ the kit formalizes projection workflows for multi-machine adopters, one of those
 should become the documented default, with committed artifacts treated as the
 single-machine special case.
 
+## Structural diagnostics
+
+`atelier graph` also inspects the built graph for three shapes that are almost
+always mistakes, and prints each as a warning:
+
+| Code | Reported when |
+| --- | --- |
+| `self-relation` | A declared relation points back to the record that declares it. |
+| `relation-cycle` | Declared `supersedes`, `depends_on` or `belongs_to` relations lead from a record back to itself. Reported once per group of mutually reachable records, per predicate. |
+| `superseded-active` | A record is `active` and another `active` record declares that it supersedes it. |
+
+These are warnings only. They change no exit code and refuse nothing, and
+`atelier graph --check` passes or fails exactly as before. Like ignored-sidecar
+warnings, they are reported *beside* the graph and never inside it, so the
+committed artifact keeps the same bytes. Mutual `related`, `supports`,
+`evidences`, `implements` and `contradicts` links are ordinary and are not
+reported. An external relation target has no local record and is skipped.
+
+Programmatic callers use `inspectGraphStructure(graph)` from
+`@mnstry/atelier/graph/structure` on the value `buildGraph` returns.
+
 ## Projection Rules
 
 The graph feeds local views, readiness reports, and dry-run exports. A local

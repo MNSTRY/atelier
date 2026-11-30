@@ -57,6 +57,7 @@
     "./cli": "./src/cli/run.mjs",
     "./project": "./src/project/config.mjs",
     "./graph": "./src/graph/graph.mjs",
+    "./graph/structure": "./src/graph/structure.mjs",
     "./graphmark": "./src/graphmark/graphmark.mjs",
     "./graph-workspace": "./src/graph-workspace/index.mjs",
     "./graph-workspace/browser": "./src/graph-workspace/browser/index.mjs",

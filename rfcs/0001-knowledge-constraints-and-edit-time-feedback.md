@@ -83,7 +83,7 @@ A new module, `src/graph/structure.mjs`, exports
 | Finding id | Condition | Default |
 | --- | --- | --- |
 | `self-relation` | A declared edge whose source and target are the same record, any predicate | warning |
-| `relation-cycle` | A cycle among declared `supersedes`, `depends_on` or `belongs_to` edges, reported once per cycle with its ordered member ids | warning |
+| `relation-cycle` | A cycle among declared edges of one predicate (`supersedes`, `depends_on` or `belongs_to`), reported once per group of mutually reachable records with its sorted member ids | warning |
 | `superseded-active` | A record with `status: active` that is the target of a declared `supersedes` edge from another `active` record | warning |
 
 - `atelier graph` prints these beside the graph, as it does for ignored
@@ -92,7 +92,9 @@ A new module, `src/graph/structure.mjs`, exports
 - `related`, `supports`, `evidences`, `implements` and `contradicts` are not
   checked for cycles. Mutual `related` links are ordinary navigation.
 - External relation targets have no node and are skipped.
-- Tier: `beta`, under the existing `./graph` export.
+- Tier: `beta`, as a new `./graph/structure` export. The existing `./graph`
+  export resolves to a pinned rule file and is not edited; the CLI wiring
+  lives in `src/commands/graph.mjs`.
 
 Promotion of any finding to an error is out of scope. It would need its own
 RFC with evidence from real workspaces.
