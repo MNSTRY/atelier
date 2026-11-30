@@ -3,8 +3,10 @@ import { commandProject, parseArgs } from '../project/config.mjs'
 import { buildCanonicalGraph, createGraphFileCache } from '../graph/graph.mjs'
 import { inspectKnowledgePlan } from '../knowledge/plan.mjs'
 import {
+  DEFAULT_CONSTRAINTS_FILE,
   inspectKnowledgeConstraints,
   readKnowledgeConstraints,
+  unreadableConstraintsReport,
 } from '../knowledge/constraints.mjs'
 import {
   createKnowledgeContext,
@@ -91,23 +93,37 @@ else try {
         (typeof args.constraints !== 'string' || !args.constraints)
       )
         throw new Error('--constraints needs a file name')
-      const bound = readKnowledgeConstraints(project, args.constraints ?? null)
-      if (bound) {
+      // A document that exists but cannot be read or parsed is reported as
+      // invalid beside the plan result; only a missing explicit file is an
+      // argument error.
+      let bound
+      let unreadable = null
+      try {
+        bound = readKnowledgeConstraints(project, args.constraints ?? null)
+      } catch (error) {
+        if (args.constraints !== undefined && error?.code === 'ENOENT') throw error
+        unreadable = `${args.constraints ?? DEFAULT_CONSTRAINTS_FILE}: ${error.message}`
+      }
+      if (bound || unreadable) {
         console.error(
           'notice: knowledge constraints are experimental (atelier-knowledge-constraints@v1)'
         )
-        result.constraints = {
-          sha256: bound.sha256,
-          ...inspectKnowledgeConstraints({
-            plan,
-            planSha256: sha256,
-            constraints: bound.constraints,
-            graph,
-          }),
-        }
+        result.constraints = unreadable
+          ? { sha256: null, ...unreadableConstraintsReport(unreadable) }
+          : {
+              sha256: bound.sha256,
+              ...inspectKnowledgeConstraints({
+                plan,
+                planSha256: sha256,
+                constraints: bound.constraints,
+                graph,
+              }),
+            }
+        // The top-level ok agrees with the exit code once constraints are bound.
+        result.ok = result.ok && result.constraints.ok
       }
       process.stdout.write(encodeKnowledgeOutput(result))
-      if (!result.ok || (bound && !result.constraints.ok)) process.exitCode = 1
+      if (!result.ok) process.exitCode = 1
     } else {
       if (!graph.ok)
         throw new Error(

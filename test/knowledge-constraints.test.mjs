@@ -404,3 +404,40 @@ test('a dangling constraints symlink refuses instead of reading as not opted in'
   fs.symlinkSync(path.join(w.dir, 'missing.json'), path.join(w.dir, DEFAULT_CONSTRAINTS_FILE))
   assert.notEqual(cli(w.dir, ['knowledge', 'check']).status, 0)
 })
+
+test('a plan edit that drops a referenced relation reads as stale, not as a bad reference', () => {
+  const rules = doc({ required: [{ id: 'equipment-needs-inspection', relation: 'loan-check', end: 'from', min: 1 }] })
+  const edited = { ...plan, relations: plan.relations.filter((relation) => relation.id !== 'loan-check') }
+  const report = inspectKnowledgeConstraints({ plan: edited, planSha256: 'b'.repeat(64), constraints: rules, graph: graphOf([scope], []) })
+  assert.equal(report.status, 'stale')
+  assert.equal(inspectKnowledgeConstraints({ plan: edited, planSha256, constraints: rules, graph: graphOf([scope], []) }).status, 'invalid', 'a current binding with a bad reference is still invalid')
+})
+
+test('edgesOutOfScope counts out-of-scope edges under every predicate, not only closed ones', () => {
+  const archived = record('loan:old-check', ['inspection'], 'archived')
+  const rules = doc({ required: [{ id: 'equipment-needs-inspection', relation: 'loan-check', end: 'from', min: 1 }] })
+  const report = inspect(rules, graphOf([scope, archived], [edge('loan:scope', 'depends_on', 'loan:old-check')]))
+  assert.deepEqual(codes(report), ['required-missing'], 'an archived partner cannot satisfy a requirement')
+  assert.equal(report.counts.edgesOutOfScope, 1)
+})
+
+test('knowledge check: top-level ok agrees with the exit code, and an unreadable document is reported beside the plan result', t => {
+  const w = workspace(t)
+  w.write(closed())
+  const telescope = path.join(w.dir, 'records/telescope.md')
+  fs.writeFileSync(telescope, fs.readFileSync(telescope, 'utf8').replace('      - "loan:inspection"', '      - "loan:repair-forecast"'))
+  const violated = cli(w.dir, ['knowledge', 'check'])
+  assert.equal(violated.status, 1)
+  assert.equal(JSON.parse(violated.stdout).ok, false)
+
+  for (const content of ['{not json', Buffer.from([0x7b, 0xff, 0x7d]), 'x'.repeat(70 * 1024)]) {
+    fs.writeFileSync(path.join(w.dir, DEFAULT_CONSTRAINTS_FILE), content)
+    const run = cli(w.dir, ['knowledge', 'check'])
+    assert.equal(run.status, 1, run.stderr)
+    const output = JSON.parse(run.stdout)
+    assert.equal(output.ok, false)
+    assert.ok('status' in output, 'the plan result is still reported')
+    assert.equal(output.constraints.status, 'invalid')
+    assert.match(output.constraints.errors[0], /^knowledge-constraints\.json: /)
+  }
+})

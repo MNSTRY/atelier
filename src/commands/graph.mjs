@@ -1,19 +1,22 @@
 #!/usr/bin/env node
+import fs from 'node:fs'
 import { buildGraph, runGraphCommand } from '../graph/graph.mjs'
 import { inspectGraphStructure } from '../graph/structure.mjs'
 import { knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
 import { commandProject } from '../project/config.mjs'
 
 // Structural findings are printed beside the graph. They never enter the
-// artifact and never change the exit code; runGraphCommand owns both.
+// artifact and never change the exit code; runGraphCommand owns both. They are
+// read from the artifact runGraphCommand just wrote or confirmed current (it
+// exits on an error or a stale artifact), so the graph is not built again.
 function printStructureWarnings(argv) {
   let graph
   try {
-    graph = buildGraph(commandProject({ argv }))
+    graph = JSON.parse(fs.readFileSync(commandProject({ argv }).graphPath, 'utf8'))
   } catch {
-    return // runGraphCommand reports the same failure in its own words.
+    return
   }
-  if (graph.errors.length) return
+  if (graph.errors?.length) return
   for (const finding of inspectGraphStructure(graph)) console.warn(`warning: ${finding.message}`)
 }
 
@@ -45,6 +48,6 @@ if (argv.includes('--validate')) {
     process.exitCode = 2
   } else validate(argv)
 } else {
-  printStructureWarnings(argv)
   runGraphCommand(argv)
+  printStructureWarnings(argv)
 }

@@ -66,6 +66,11 @@ test('a superseded record that is still active is reported; an archived one is n
   assert.deepEqual(inspectGraphStructure(draftSuccessor), [])
 })
 
+test('edges with declared unset (canonical ordinary links) are not treated as declared', () => {
+  const graph = { nodes: [node('a'), node('b')], edges: [{ source: 'a', target: 'a', type: 'links_to' }, { source: 'a', target: 'b', type: 'depends_on' }, { source: 'b', target: 'a', type: 'depends_on' }] }
+  assert.deepEqual(inspectGraphStructure(graph), [])
+})
+
 test('external targets and undeclared edges are skipped', () => {
   const graph = {
     nodes: [node('a'), node('b')],

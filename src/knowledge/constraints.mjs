@@ -99,6 +99,11 @@ function result(status, extra = {}) {
   return { ok: status === 'satisfied', status, errors: [], violations: [], ...extra, assurance: ASSURANCE }
 }
 
+/** The report for a constraints document that exists but could not be read or parsed. */
+export function unreadableConstraintsReport(message) {
+  return result('invalid', { errors: [message] })
+}
+
 /**
  * Evaluate constraints against a canonical graph. Pure: reads its arguments
  * and returns a report. `planSha256` is the digest of the plan's raw bytes.
@@ -108,11 +113,15 @@ function result(status, extra = {}) {
  * or 'satisfied'. Only 'satisfied' is ok.
  */
 export function inspectKnowledgeConstraints({ plan, planSha256, constraints, graph }) {
-  const errors = validateKnowledgeConstraints(constraints, plan)
-  if (errors.length) return result('invalid', { errors })
+  // Shape first, then the binding, then references: after a plan edit the
+  // answer is "re-review against the new plan", not "fix this reference".
+  const shapeErrors = validateJsonSchema(schema, constraints)
+  if (shapeErrors.length) return result('invalid', { errors: shapeErrors })
   if (constraints.plan.sha256 !== planSha256) {
     return result('stale', { errors: ['constraints are bound to a different knowledge plan; review them against the current plan and re-bind plan.sha256'] })
   }
+  const errors = validateKnowledgeConstraints(constraints, plan)
+  if (errors.length) return result('invalid', { errors })
   if (graph.errors?.length) return result('unevaluated', { errors: ['canonical graph is invalid; constraints were not evaluated'] })
 
   const statuses = new Set(constraints.scope.statuses)
@@ -137,7 +146,8 @@ export function inspectKnowledgeConstraints({ plan, planSha256, constraints, gra
     recordsInScope: graph.nodes.filter(inScope).length,
     recordsOutOfScope: graph.nodes.filter((node) => !inScope(node)).length,
     edgesEvaluated: 0,
-    edgesOutOfScope: 0,
+    // Every declared edge with an out-of-scope local endpoint, under any predicate.
+    edgesOutOfScope: edges.filter((edge) => [nodes.get(edge.source), nodes.get(edge.target)].some((node) => node && !inScope(node))).length,
     edgesUnevaluatedExternal: 0,
     edgesUntaggedAllowed: 0,
   }
@@ -148,10 +158,7 @@ export function inspectKnowledgeConstraints({ plan, planSha256, constraints, gra
     for (const edge of edges) {
       if (edge.type !== entry.predicate) continue
       const source = nodes.get(edge.source)
-      if (!source || !inScope(source)) {
-        counts.edgesOutOfScope += 1
-        continue
-      }
+      if (!source || !inScope(source)) continue
       const target = nodes.get(edge.target)
       if (!target) {
         if (entry.external === 'refuse') {
@@ -160,10 +167,7 @@ export function inspectKnowledgeConstraints({ plan, planSha256, constraints, gra
         } else counts.edgesUnevaluatedExternal += 1
         continue
       }
-      if (!inScope(target)) {
-        counts.edgesOutOfScope += 1
-        continue
-      }
+      if (!inScope(target)) continue
       const from = conceptsOf.get(source.id)
       const to = conceptsOf.get(target.id)
       if (!from.size || !to.size) {

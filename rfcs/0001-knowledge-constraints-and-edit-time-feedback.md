@@ -160,7 +160,8 @@ declare them exclusive.
   error. Without this, removing a tag would evade the rule.
 - `external`: `unevaluated` or `refuse`. An external relation target has no
   local node and no tags. `unevaluated` reports the edge in a separate count.
-  It is never reported as satisfied.
+  The edge is never reported as held. The document as a whole can still be
+  `satisfied` (every evaluated edge held), so consumers read the counts.
 
 **Scope.** `scope.statuses` names the record statuses evaluated. Records
 outside it are neither violations nor counted toward `min` or `max`. The
@@ -178,8 +179,9 @@ so narrowing scope is visible.
   requirement.
 - In a composed workspace, the constraints file applies to the repositories
   the bound plan covers and no others.
-- Evaluation order is fixed and findings are sorted by id, then record id, so
-  output is byte-stable.
+- Evaluation order is fixed (schema, then plan binding, then references, then
+  rules) and findings are sorted by code, constraint id, predicate, record id
+  and target, so output is byte-stable.
 
 **Implementation.** A new module, `src/knowledge/constraints.mjs`, exports
 `validateKnowledgeConstraints` and `inspectKnowledgeConstraints({plan, constraints, graph})`.

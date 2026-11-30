@@ -26,6 +26,7 @@ const INVALID_EXPECTATIONS = new Map([
     ['unknown-top-level-field.v1.json', /must NOT have additional properties/],
     ['missing-scope.v1.json', /must have required property 'scope'/],
     ['closed-related.v1.json', /\/predicates\/0\/predicate must be equal to one of the allowed values/],
+    ['missing-external-disposition.v1.json', /\/predicates\/0 must have required property 'external'/],
     ['missing-untagged-disposition.v1.json', /\/predicates\/0 must have required property 'untagged'/],
     ['open-closure.v1.json', /\/predicates\/0\/closure must be equal to constant/],
     ['zero-minimum.v1.json', /\/required\/0\/min must be >= 1/],

@@ -60,7 +60,8 @@ rule from silently applying to a concept whose definition changed.
 `scope.statuses` lists the record statuses that are evaluated. It is required;
 there is no default. A record outside the scope is not a violation, cannot
 satisfy a requirement, and does not count toward a limit. The result reports
-`recordsOutOfScope` and `edgesOutOfScope` so a narrow scope is visible.
+`recordsOutOfScope` and `edgesOutOfScope` (every declared edge, under any
+predicate, with an out-of-scope endpoint) so a narrow scope is visible.
 
 ## Rules
 
@@ -75,7 +76,7 @@ Each closed predicate must state two dispositions:
 | Field | Values | Meaning |
 | --- | --- | --- |
 | `untagged` | `refuse`, `allow` | What happens when an endpoint carries no concept tag from the plan. With `refuse`, removing a tag does not evade the rule. |
-| `external` | `unevaluated`, `refuse` | What happens when the target has no local record. `unevaluated` counts the edge in `edgesUnevaluatedExternal`. It is never reported as satisfied. |
+| `external` | `unevaluated`, `refuse` | What happens when the target has no local record. `unevaluated` counts the edge in `edgesUnevaluatedExternal`. The edge is never reported as held; the document can still be `satisfied`, so read the counts. |
 
 **Required relation.** Every in-scope record at the named `end` of a plan
 relation must have at least `min` matching declared edges to distinct in-scope
@@ -93,14 +94,15 @@ with both and do not declare them exclusive.
 
 When a constraints document is bound, `atelier knowledge check` adds one
 `constraints` key to its JSON output and prints an experimental notice on
-standard error. The key is absent when nothing is bound.
+standard error, and the top-level `ok` agrees with the exit code. The key is
+absent, and the output unchanged, when nothing is bound.
 
 | `status` | Meaning | Exit code |
 | --- | --- | --- |
-| `satisfied` | Every rule held. | unchanged |
+| `satisfied` | Every evaluated edge and rule held. Edges left unevaluated (`external: unevaluated`, `untagged: allow`) are counted in `counts`, not judged. | unchanged |
 | `violated` | `violations` lists each finding with a code, the record, and a message. | 1 |
-| `stale` | The document is bound to a different plan. | 1 |
-| `invalid` | The document is malformed or names an unknown relation or concept. | 1 |
+| `stale` | The document is bound to a different plan. Checked before relation and concept references, so a plan edit reads as stale. | 1 |
+| `invalid` | The document cannot be read or parsed, fails the schema, or names an unknown relation or concept. `errors` names the file. The plan result is still reported. | 1 |
 | `unevaluated` | The graph itself has errors, so nothing was checked. | 1 |
 
 Violation codes: `unmapped-edge`, `untagged-endpoint`, `external-target`,

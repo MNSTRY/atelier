@@ -15,7 +15,8 @@ export const ORDERING_PREDICATES = Object.freeze(['belongs_to', 'depends_on', 's
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 function declaredEdges(graph) {
-  return (graph?.edges ?? []).filter((edge) => edge && edge.declared !== false && typeof edge.source === 'string' && typeof edge.target === 'string')
+  // Strictly true: canonical ordinary-link edges leave `declared` unset.
+  return (graph?.edges ?? []).filter((edge) => edge && edge.declared === true && typeof edge.source === 'string' && typeof edge.target === 'string')
 }
 
 // Iterative Tarjan. Graphs can be deep enough to overflow a recursive walk.
@@ -76,7 +77,7 @@ function stronglyConnectedGroups(ids, adjacency) {
  * Inspect a built graph for shapes that are almost always mistakes.
  *
  * Accepts the output of `buildGraph` or any object with `nodes` and `edges`.
- * Only declared edges between two local nodes are considered; an external
+ * Only edges marked `declared: true` between two local nodes are considered; an external
  * relation target has no node and is skipped. Returns findings sorted by code,
  * predicate, then member ids, so output is byte-stable. Never mutates `graph`.
  */
