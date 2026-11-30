@@ -11,8 +11,7 @@ Atelier lets a workspace declare a domain layer in its knowledge plan:
 concepts, and directed relation mappings between them. Today that layer is
 reported on but never enforced. This RFC adds enforcement in four separately
 shippable phases: structural diagnostics for the native graph, a new
-constraints contract that a workspace opts into, non-writing check modes with
-an agent-host feedback binding, and an experimental standards projection.
+constraints contract that a workspace opts into, a harness-neutral edit-time check, and an experimental standards projection.
 Every phase is additive. No existing contract is widened, no existing
 workspace changes verdict without opting in, and no committed artifact changes
 bytes.
@@ -208,9 +207,14 @@ specify the mechanism before it ships. The minimum is that the check reports
 "constraints or plan changed in this change" as its own finding whenever
 either file differs from the comparison base, so a reviewer always sees it.
 
-### Phase 3: non-writing check modes and an agent-host feedback binding
+### Phase 3: a harness-neutral edit-time check
 
-New CLI surface, all additive:
+The edit-time check is a property of Atelier, not of any agent host. Atelier
+ships one command with a stable machine contract. Any caller can run it after
+files change: an agent harness hook, an editor task, a file watcher, a CI
+step, or a person at a terminal. Atelier does not know or care which.
+
+**Building blocks**, all additive:
 
 | Command | Behavior |
 | --- | --- |
@@ -221,27 +225,51 @@ New CLI surface, all additive:
 `--offline` also becomes available as a project config setting so a workspace
 can make it the default.
 
-**The binding.** A template for one named agent host, shipped through the
-existing instruction-adoption and capability binding inventory, that runs
-`graph --validate` and `boundary check --working-tree --offline` after the
-agent writes files. Its documented classification is **guidance**:
+**The neutral entry point.** `atelier check --changed [--paths-from FILE | --stdin] --json`
+composes the three building blocks, always offline and never writing.
 
-- It runs after the write. It reports and asks for repair. It does not prevent
-  a write, and the documentation must not say it does.
-- The git hooks and CI remain the enforcement authority.
-- Output is bounded: finding ids, counts and the paths of files the agent
-  itself touched. It does not forward full reports, source text, or findings
-  about files outside the edit. Hook output returns to a hosted model, so it
-  is a disclosure surface and gets the same review as an egress change.
-- Tool-supplied paths are validated and never interpolated into a shell.
-- The Atelier binary is resolved from the project's pinned install, never
-  through on-demand package resolution.
-- Supported host and minimum version are named. Every other host is listed as
-  "unsupported: diagnostics only", with no workaround suggested.
+- **Input.** Optional changed paths, one per line, from a file or stdin. With
+  no paths, the command derives the changed set from the working tree itself.
+  Paths are data: they are validated against the project root and never
+  passed to a shell. The input carries no host-specific event format.
+- **Output.** A closed result contract, `atelier-check-result@v1`: a verdict
+  (`ok`, `findings`, `refused`), finding ids, severities, counts, and the
+  paths of affected files limited to the changed set. It never contains
+  source text, full reports, or findings about files outside the changed set;
+  those are summarized as a count. The output may be handed to a hosted
+  model, so it is a disclosure surface and gets the same review as an egress
+  change.
+- **Exit codes.** `0` ok, `1` findings at error severity, `2` the check could
+  not run. These are contractual.
+- **Authority.** The command reports. It runs after a write and cannot undo
+  one. The git hooks and CI remain the enforcement authority, and they call
+  the same validators.
+
+**What Atelier claims, and what it does not.** Atelier claims the command and
+its result contract, proven by its own tests on every supported platform.
+Atelier does not claim that any particular harness invokes it. Wiring is the
+host's side of the boundary, as the architecture reference already requires:
+installation, host loading and exercise are separate proofs.
+
+**Wiring guidance.** One host-neutral guide describes the three things any
+harness integration must do: call the command after file-changing actions,
+pass changed paths as data, and return the bounded result to the agent as
+feedback. The guide names no vendor as required. The bundled operating skills
+(which already ship per host family) instruct the agent to run the command
+itself after editing governed files, so the check works on a harness with no
+hook mechanism at all. Example hook wirings for specific harnesses may be
+added to `examples/` as each is actually exercised; an example is labelled
+with the host and version it was run on and is not part of the contract. A
+harness with no example is not "unsupported": the command and the skill
+instruction still apply.
+
+**Binary resolution.** Guidance and examples resolve the Atelier binary from
+the project's pinned install, never through on-demand package resolution.
 
 Performance is an acceptance criterion, not an assumption: the phase ships
-with a measured full-validate time on the bundled fixtures and a stated
-ceiling above which the binding documents itself as unsuitable.
+with a measured time for `atelier check --changed` on the bundled fixtures and
+a stated ceiling above which the guide recommends running it per task rather
+than per edit.
 
 ### Phase 4: experimental standards projection
 
@@ -287,14 +315,15 @@ pack may carry mapping data that the module reads.
   plan bindings refuse; external targets are never reported as satisfied.
 - **Offline conformance:** every check runs locally. `--offline` removes the
   one network call on the boundary path for the new binding.
-- **Zero undocumented egress:** the only new outbound surface is hook output to
-  an agent host, which is bounded and documented as above.
+- **Zero undocumented egress:** the only new outbound surface is the check
+  result, which a caller may hand to a hosted model. It is bounded by a closed
+  contract and documented as above.
 
 ## Compatibility & Migration
 
 **Does this widen a closed schema outside `ext`?** No. The plan schema, the
 export contract, the extension-pack contract and the sidecar contract are not
-edited. One new contract is added in Phase 2 and one in Phase 4; new contracts
+edited. One new contract is added in each of Phases 2, 3 and 4; new contracts
 are admissible under the compatibility gate.
 
 **Affected consumer classes.**
@@ -312,8 +341,8 @@ what they show; add a constraints file with `required` rules only; close
 predicates one at a time.
 
 **Rollback path.** Remove the constraints binding from project config. The
-workspace returns to current behavior with no data change. Removing the
-agent-host template removes the feedback binding.
+workspace returns to current behavior with no data change. Removing a
+harness's wiring removes the edit-time feedback and nothing else.
 
 **Known gap closed by this RFC.** The plan schema lives under `templates/`,
 outside the `contracts/` hygiene scan and the compatibility corpus. Phase 2
@@ -326,11 +355,11 @@ v2 contract. That is a separate RFC.
 ## Security & Disclosure Review
 
 - **Network:** none added. `--offline` removes one.
-- **Subprocesses:** none added to the kit. The host template invokes the
-  pinned `atelier` binary.
+- **Subprocesses:** none added to the kit. Callers invoke the pinned
+  `atelier` binary.
 - **File-system writes:** none. Every new check is read-only. `--validate`
   exists specifically so a check can run without writing the artifact.
-- **Disclosure:** agent-host hook output (Phase 3) and projection output
+- **Disclosure:** the check result (Phase 3) and projection output
   (Phase 4). Both are bounded and filtered as described. Both need an
   evidence-backed defensive review before release, per `AGENTS.md`.
 
@@ -349,8 +378,12 @@ starter:**
   Health `r1` assessment still passes with unchanged pins.
 - Phase 3: `--validate` writes nothing and passes on a valid unsynced edit;
   `--working-tree` sees an unstaged violation; `--offline` makes no network
-  call (asserted with a blocked resolver); hook output contains no path outside
-  the edited set.
+  call (asserted with a blocked resolver); `check --changed` accepts paths from
+  stdin and a file, rejects paths outside the project root, writes nothing,
+  and its result validates against the closed contract and contains no path
+  outside the changed set; the same invocation is exercised from a plain
+  shell, a git hook and a generic subprocess harness to prove no host
+  assumption.
 - Phase 4: mapping direction; no inverse emitted; no remote context; audience
   filter applied; SHACL parity fixtures.
 
@@ -379,17 +412,30 @@ starter:**
 - **Project the plan's governance prose as machine-readable permissions.**
   Deferred. The fields are free text that grants no authority. A structured
   export could be read as a grant that nobody made.
-- **A pre-write hook.** Considered for Phase 3. It can stop some tool calls but
-  cannot see arbitrary shell writes, so it would promise coverage it lacks.
-  Post-write feedback plus the existing commit gate is the honest pairing.
+- **A host-specific hook template as the deliverable.** Declined. It would tie
+  the guardrail to one vendor's event model, which changes over time, and
+  leave every other harness without the check. The neutral command works
+  everywhere a process can be run.
+- **Pre-write prevention.** Declined as a claim. Some harnesses can veto a
+  tool call, but none can see every way a file gets written. Post-write
+  feedback plus the existing commit gate is the honest pairing.
+
+## Decisions
+
+1. `scope.statuses` is required. A default would hide the choice that decides
+   whether archived records can evade a rule.
+2. A violated constraints binding labels `knowledge context` and `evaluate`
+   output and never blocks it. No opt-in to blocking in this version.
+3. Phase 3 is harness-neutral. Atelier names no required agent host.
+4. Phase 1 has no per-workspace silencing. Its findings are warnings that do
+   not change exit codes. Revisit only if a finding is promoted to an error.
+5. For the experimental release, change control for Phase 2 is the reported
+   "rule changed in this change" finding. A real review-requiring path in the
+   boundary policy is a condition of promoting the constraints contract to
+   `beta`, and needs its own RFC because it changes a stable contract.
 
 ## Open questions
 
-1. Should `scope.statuses` default to `["active"]` or be required? This draft
-   requires it.
-2. Should a violated constraints binding ever block `knowledge context`, for a
-   workspace that asks for that explicitly?
-3. Which agent host and minimum version does Phase 3 name first?
-4. Does Phase 1 need a per-workspace way to silence a known, intended cycle?
-5. Is a reported "rule changed in this change" finding enough change control
-   for Phase 2, or does the boundary policy need a real review-requiring path?
+1. Is the `knowledge context` output a closed contract? The constraints label
+   must be added in a way that does not widen it. Confirm before Phase 2 is
+   built.
