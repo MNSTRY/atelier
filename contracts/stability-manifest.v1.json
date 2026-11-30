@@ -108,6 +108,12 @@
     "./contracts/atelier-judgment.v1.schema.json": {
       "tier": "beta"
     },
+    "./contracts/atelier-check-result.v1.schema.json": {
+      "tier": "experimental"
+    },
+    "./contracts/atelier-knowledge-constraints.v1.schema.json": {
+      "tier": "experimental"
+    },
     "./contracts/atelier-knowledge.v1.schema.json": {
       "tier": "beta"
     },
@@ -246,6 +252,9 @@
     "./graph": {
       "tier": "stable"
     },
+    "./graph/structure": {
+      "tier": "beta"
+    },
     "./graph-workspace": {
       "tier": "beta"
     },
@@ -320,6 +329,9 @@
     },
     "./knowledge": {
       "tier": "beta"
+    },
+    "./knowledge/constraints": {
+      "tier": "experimental"
     },
     "./knowledge-health": {
       "tier": "beta"

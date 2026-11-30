@@ -59,6 +59,7 @@ Core commands:
   sync run --once                 Run one full-state supervisor cycle.
   obsidian status|open|apply      Maintain and open Obsidian views of the corpus; apply edits made in them.
   egress check                    Check extracted Atelier paths for forbidden egress.
+  check --changed                 Edit-time feedback for changed files; writes nothing, offline.
   boundary check                  Enforce private/shared repo placement rules.
   boundary audit                  Report content-rule matches tree-wide without blocking.
   boundary install-hooks          Install staged/private-domain Git guards.
@@ -130,7 +131,8 @@ test('command map exposes the dispatch table for introspection', () => {
   assert.deepEqual(commandMap.get('enroll'), ['src/commands/enroll.mjs'])
   assert.deepEqual(commandMap.get('knowledge'), ['src/commands/knowledge.mjs'])
   assert.deepEqual(commandMap.get('graphmark'), ['src/commands/graphmark.mjs'])
-  assert.equal(commandMap.size, 73)
+  assert.deepEqual(commandMap.get('check'), ['src/commands/check.mjs'])
+  assert.equal(commandMap.size, 74)
   assert.deepEqual(commandMap.get('extension'), ['src/commands/extension.mjs'])
   assert.deepEqual(commandMap.get('extension:init'), ['src/commands/extension.mjs', 'init'])
   assert.deepEqual(commandMap.get('extension:bundle'), ['src/commands/extension.mjs', 'bundle'])

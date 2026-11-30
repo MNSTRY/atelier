@@ -34,6 +34,13 @@ Run `atelier knowledge check`. Explain unused concepts, absent directed
 relationships, unclassified sources, and real uncertainty. A valid graph does
 not establish truth, source rights, or acceptance.
 
+After you change governed files, run `atelier check --changed` and repair what
+it reports before moving on. It writes nothing and needs no network. It reports
+after the write; the git hooks and CI still decide. If the workspace has a
+`knowledge-constraints.json`, treat a constraint finding as a refusal: fix the
+records, not the rule, unless the person who owns the plan asks for the rule
+change.
+
 ## Produce a source-supported result
 
 Run `atelier knowledge context --question "the actual question"`. Check

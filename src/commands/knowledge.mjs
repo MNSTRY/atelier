@@ -3,6 +3,12 @@ import { commandProject, parseArgs } from '../project/config.mjs'
 import { buildCanonicalGraph, createGraphFileCache } from '../graph/graph.mjs'
 import { inspectKnowledgePlan } from '../knowledge/plan.mjs'
 import {
+  DEFAULT_CONSTRAINTS_FILE,
+  inspectKnowledgeConstraints,
+  readKnowledgeConstraints,
+  unreadableConstraintsReport,
+} from '../knowledge/constraints.mjs'
+import {
   createKnowledgeContext,
   encodeKnowledgeOutput,
   evaluateKnowledgeQuestions,
@@ -38,6 +44,7 @@ else try {
     'repo-path',
     'plan',
     ...(command === 'context' ? ['question', 'mode', 'max-bytes'] : []),
+    ...(command === 'check' ? ['constraints'] : []),
   ])
   if (Object.keys(args).some((key) => !allowed.has(key)))
     throw new Error('unknown knowledge option; see knowledge --help')
@@ -74,11 +81,48 @@ else try {
       )
     )
   } else {
-    const { plan, sha256 } = readKnowledgePlan(project, args.plan)
+    const { plan, sha256, bindingSha256 } = readKnowledgePlan(project, args.plan)
     const cache = createGraphFileCache()
     const graph = buildCanonicalGraph(project, { fileCache: cache })
     if (command === 'check') {
       const result = inspectKnowledgePlan(plan, graph)
+      // Opt-in (RFC-0001 phase 2): a workspace without a constraints document
+      // gets byte-identical output. The key appears only when one is bound.
+      if (
+        args.constraints !== undefined &&
+        (typeof args.constraints !== 'string' || !args.constraints)
+      )
+        throw new Error('--constraints needs a file name')
+      // A document that exists but cannot be read or parsed is reported as
+      // invalid beside the plan result; only a missing explicit file is an
+      // argument error.
+      let bound
+      let unreadable = null
+      try {
+        bound = readKnowledgeConstraints(project, args.constraints ?? null)
+      } catch (error) {
+        if (args.constraints !== undefined && error?.code === 'ENOENT') throw error
+        // A file-system error message carries the absolute path; report its code.
+        unreadable = `${args.constraints ?? DEFAULT_CONSTRAINTS_FILE}: ${error?.code ? `cannot be read (${error.code})` : error.message}`
+      }
+      if (bound || unreadable) {
+        console.error(
+          'notice: knowledge constraints are experimental (atelier-knowledge-constraints@v1)'
+        )
+        result.constraints = unreadable
+          ? { sha256: null, ...unreadableConstraintsReport(unreadable) }
+          : {
+              sha256: bound.sha256,
+              ...inspectKnowledgeConstraints({
+                plan,
+                planSha256: bindingSha256,
+                constraints: bound.constraints,
+                graph,
+              }),
+            }
+        // The top-level ok agrees with the exit code once constraints are bound.
+        result.ok = result.ok && result.constraints.ok
+      }
       process.stdout.write(encodeKnowledgeOutput(result))
       if (!result.ok) process.exitCode = 1
     } else {
@@ -102,6 +146,28 @@ else try {
                   ? plan.budget.maxContextBytes
                   : Number(args['max-bytes']),
             })
+      // A bound constraints document labels this output and never blocks it
+      // (RFC-0001 decision 2). The label goes to stderr: the context packet
+      // measures its own bytes and is pinned by Knowledge Health.
+      try {
+        const bound = readKnowledgeConstraints(project)
+        if (bound) {
+          const report = inspectKnowledgeConstraints({
+            plan,
+            planSha256: bindingSha256,
+            constraints: bound.constraints,
+            graph,
+          })
+          if (!report.ok)
+            console.error(
+              `notice: knowledge constraints ${report.status}${report.violations.length ? ` (${report.violations.length} violation(s))` : ''}; run atelier knowledge check`
+            )
+        }
+      } catch (error) {
+        console.error(
+          `notice: knowledge constraints could not be read: ${error?.code ? `(${error.code})` : error.message}`
+        )
+      }
       process.stdout.write(encodeKnowledgeOutput(result))
       if (
         command === 'evaluate' &&

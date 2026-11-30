@@ -1,0 +1,50 @@
+{
+  "schema": "atelier-knowledge-constraints@v1",
+  "plan": {
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "scope": {
+    "statuses": [
+      "active"
+    ]
+  },
+  "contractVersion": "1.0.0",
+  "predicates": [
+    {
+      "predicate": "depends_on",
+      "closure": "closed",
+      "untagged": "refuse",
+      "external": "unevaluated"
+    }
+  ],
+  "required": [
+    {
+      "id": "equipment-needs-inspection",
+      "relation": "loan-check",
+      "end": "from",
+      "min": 1
+    }
+  ],
+  "limits": [
+    {
+      "id": "one-current-inspection",
+      "relation": "loan-check",
+      "end": "from",
+      "max": 1
+    }
+  ],
+  "exclusive": [
+    {
+      "id": "equipment-or-inspection",
+      "concepts": [
+        "equipment",
+        "inspection"
+      ]
+    }
+  ],
+  "ext": {
+    "example.vendor": {
+      "note": "ignored by consumers"
+    }
+  }
+}

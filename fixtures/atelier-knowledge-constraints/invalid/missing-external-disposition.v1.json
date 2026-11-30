@@ -1,0 +1,18 @@
+{
+  "schema": "atelier-knowledge-constraints@v1",
+  "plan": {
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "scope": {
+    "statuses": [
+      "active"
+    ]
+  },
+  "predicates": [
+    {
+      "predicate": "depends_on",
+      "closure": "closed",
+      "untagged": "refuse"
+    }
+  ]
+}

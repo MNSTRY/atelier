@@ -31,7 +31,10 @@ export function readKnowledgePlan(project, name = 'knowledge-plan.json') {
       throw new Error(`invalid knowledge plan: ${errors.join('; ')}`)
     // Raw bytes bind the workspace snapshot. Coauthor's text reader strips a
     // UTF-8 BOM, so its source binding must use the same decoded text digest.
-    return { file, plan, sha256: digest(bytes), sourceDigest: digest(text) }
+    // Knowledge constraints bind to the plan with CRLF line endings read as LF,
+    // so a checkout under core.autocrlf binds to the same plan as one without.
+    const lf = Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1')
+    return { file, plan, sha256: digest(bytes), sourceDigest: digest(text), bindingSha256: digest(lf) }
   } finally {
     fs.closeSync(fd)
   }

@@ -1,6 +1,6 @@
 {
   "name": "@mnstry/atelier",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": false,
   "description": "Local toolkit that turns a Git repository into an ontology-governed knowledge graph, enforcement layer, and runtime for people, agents, and tools. No telemetry or required hosted account; optional host-bound vault adapters.",
   "keywords": [
@@ -57,7 +57,11 @@
     "./cli": "./src/cli/run.mjs",
     "./project": "./src/project/config.mjs",
     "./graph": "./src/graph/graph.mjs",
+    "./graph/structure": "./src/graph/structure.mjs",
     "./graphmark": "./src/graphmark/graphmark.mjs",
+    "./knowledge/constraints": "./src/knowledge/constraints.mjs",
+    "./contracts/atelier-knowledge-constraints.v1.schema.json": "./contracts/atelier-knowledge-constraints.v1.schema.json",
+    "./contracts/atelier-check-result.v1.schema.json": "./contracts/atelier-check-result.v1.schema.json",
     "./graph-workspace": "./src/graph-workspace/index.mjs",
     "./graph-workspace/browser": "./src/graph-workspace/browser/index.mjs",
     "./projection": "./src/projection/project.mjs",
