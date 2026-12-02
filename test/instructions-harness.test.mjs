@@ -47,7 +47,10 @@ function initRepo(t, { prefix = 'atelier-instr-', ignoreLocal = true } = {}) {
 }
 
 function runCli(cwd, args) {
-  return spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8' })
+  const env = { ...process.env }
+  delete env.GITHUB_ACTOR
+  delete env.MNSTRY_ATELIER_ACTOR
+  return spawnSync(process.execPath, [BIN, ...args], { cwd, encoding: 'utf8', env })
 }
 
 test('TOOLING_REV_LEDGER pins a literal hash matching TOOLING_BLOCK_BODY and cited CLI commands are valid', () => {
