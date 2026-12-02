@@ -1,0 +1,1267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mnstry.ai/schemas/atelier/atelier-instructions-steward.v1.schema.json",
+  "$comment": "contract revision 1.0.0 (contract-stability epoch)",
+  "title": "MNSTRY Atelier Instructions Steward v1",
+  "description": "Closed, content-free contracts for opt-in instruction stewardship observations, candidates, and machine-local reviewed baselines.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/observationReceipt"
+    },
+    {
+      "$ref": "#/$defs/candidateReport"
+    },
+    {
+      "$ref": "#/$defs/baselineDocument"
+    },
+    {
+      "$ref": "#/$defs/baselineStatus"
+    }
+  ],
+  "$defs": {
+    "isoUtc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?Z$"
+    },
+    "nullableIsoUtc": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/isoUtc"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "nullableDigest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nullableSha256Hex": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/sha256Hex"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nullableGitOid": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "workflowKey": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$"
+    },
+    "nullableWorkflowKey": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/workflowKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "unitId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$"
+    },
+    "nullableUnitId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/unitId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "instructionTarget": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(?:(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.\\.[A-Za-z0-9_.-]+)/){0,15}(?:AGENTS|CLAUDE|GEMINI)\\.md$"
+    },
+    "nullableInstructionTarget": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/instructionTarget"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signal": {
+      "enum": [
+        "repeated-correction",
+        "missing-guidance",
+        "stale-guidance",
+        "contradictory-guidance",
+        "host-drift",
+        "rule-ignored",
+        "tool-adoption-miss",
+        "successful-follow",
+        "unused-section",
+        "superseded-section"
+      ]
+    },
+    "outcome": {
+      "enum": [
+        "success",
+        "failure",
+        "corrected",
+        "missing",
+        "unknown"
+      ]
+    },
+    "host": {
+      "enum": [
+        "codex",
+        "claude",
+        "gemini",
+        "other"
+      ]
+    },
+    "nullableHost": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/host"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "toolingState": {
+      "enum": [
+        "absent",
+        "current",
+        "stale",
+        "marker-repair",
+        "drifted",
+        "older-cli"
+      ]
+    },
+    "nullableToolingState": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/toolingState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nullableString": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observationAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "telemetry",
+        "egress",
+        "promptCapture"
+      ],
+      "properties": {
+        "telemetry": {
+          "const": false
+        },
+        "egress": {
+          "const": false
+        },
+        "promptCapture": {
+          "const": false
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "reportAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "telemetry",
+        "egress",
+        "promptCapture",
+        "sourceMutation",
+        "runtimeMutation",
+        "applyEndpoint"
+      ],
+      "properties": {
+        "telemetry": {
+          "const": false
+        },
+        "egress": {
+          "const": false
+        },
+        "promptCapture": {
+          "const": false
+        },
+        "sourceMutation": {
+          "const": false
+        },
+        "runtimeMutation": {
+          "const": false
+        },
+        "applyEndpoint": {
+          "type": "null"
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "baselineAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "telemetry",
+        "egress",
+        "promptCapture",
+        "sourceMutation",
+        "runtimeMutation"
+      ],
+      "properties": {
+        "telemetry": {
+          "const": false
+        },
+        "egress": {
+          "const": false
+        },
+        "promptCapture": {
+          "const": false
+        },
+        "sourceMutation": {
+          "const": false
+        },
+        "runtimeMutation": {
+          "const": false
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "observationReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "schema",
+        "observation",
+        "storage",
+        "authority"
+      ],
+      "properties": {
+        "contractVersion": {
+          "type": "string",
+          "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+        },
+        "ok": {
+          "const": true
+        },
+        "schema": {
+          "const": "mnstry.atelier-instructions-observation-receipt@v1"
+        },
+        "observation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "workflowKey",
+            "version",
+            "signal",
+            "target",
+            "section",
+            "host",
+            "outcome",
+            "observedAt"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^event-[0-9a-f]{32}$"
+            },
+            "workflowKey": {
+              "$ref": "#/$defs/workflowKey"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "signal": {
+              "$ref": "#/$defs/signal"
+            },
+            "target": {
+              "$ref": "#/$defs/nullableInstructionTarget"
+            },
+            "section": {
+              "$ref": "#/$defs/nullableUnitId"
+            },
+            "host": {
+              "$ref": "#/$defs/nullableHost"
+            },
+            "outcome": {
+              "$ref": "#/$defs/outcome"
+            },
+            "observedAt": {
+              "$ref": "#/$defs/isoUtc"
+            },
+            "ext": {
+              "type": "object",
+              "maxProperties": 0
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "section": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "section"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "target": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "signal": {
+                    "enum": [
+                      "unused-section",
+                      "superseded-section"
+                    ]
+                  }
+                },
+                "required": [
+                  "signal"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "target": {
+                    "type": "string"
+                  },
+                  "section": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "storage": {
+          "const": ".atelier-local/instruction-steward/observations.ndjson"
+        },
+        "authority": {
+          "$ref": "#/$defs/observationAuthority"
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "signalCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repeated-correction",
+        "missing-guidance",
+        "stale-guidance",
+        "contradictory-guidance",
+        "host-drift",
+        "rule-ignored",
+        "tool-adoption-miss",
+        "successful-follow",
+        "unused-section",
+        "superseded-section"
+      ],
+      "properties": {
+        "repeated-correction": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing-guidance": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stale-guidance": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "contradictory-guidance": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "host-drift": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rule-ignored": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tool-adoption-miss": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "successful-follow": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unused-section": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "superseded-section": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "workflowKey",
+        "workflows",
+        "kind",
+        "status",
+        "alsoEligible",
+        "target",
+        "aliases",
+        "section",
+        "targetPresent",
+        "sectionPresent",
+        "hosts",
+        "evidenceCount",
+        "qualifyingDays",
+        "signals",
+        "lastObservedAt"
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "workflow",
+            "section"
+          ]
+        },
+        "workflowKey": {
+          "$ref": "#/$defs/nullableWorkflowKey"
+        },
+        "workflows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/workflowKey"
+          }
+        },
+        "kind": {
+          "enum": [
+            "reconcile",
+            "retire",
+            "improve",
+            "create",
+            "observe"
+          ]
+        },
+        "status": {
+          "enum": [
+            "eligible",
+            "insufficient-evidence"
+          ]
+        },
+        "alsoEligible": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "reconcile",
+              "retire",
+              "improve",
+              "create"
+            ]
+          }
+        },
+        "target": {
+          "$ref": "#/$defs/nullableInstructionTarget"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/instructionTarget"
+          }
+        },
+        "section": {
+          "$ref": "#/$defs/nullableUnitId"
+        },
+        "targetPresent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sectionPresent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/host"
+          }
+        },
+        "evidenceCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "qualifyingDays": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "signals": {
+          "$ref": "#/$defs/signalCounts"
+        },
+        "lastObservedAt": {
+          "$ref": "#/$defs/isoUtc"
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "candidateReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "generatedAt",
+        "ok",
+        "window",
+        "candidates",
+        "observationCount",
+        "includedObservationCount",
+        "diagnostics",
+        "authority"
+      ],
+      "properties": {
+        "contractVersion": {
+          "type": "string",
+          "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+        },
+        "schema": {
+          "const": "mnstry.atelier-instructions-candidates@v1"
+        },
+        "generatedAt": {
+          "$ref": "#/$defs/isoUtc"
+        },
+        "ok": {
+          "const": true
+        },
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "cutoffs"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "since-baseline",
+                "all"
+              ]
+            },
+            "cutoffs": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/instructionTarget"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/isoUtc"
+              }
+            },
+            "ext": {
+              "type": "object",
+              "maxProperties": 0
+            }
+          }
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/candidate"
+          }
+        },
+        "observationCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "includedObservationCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 0,
+          "items": {
+            "type": "string"
+          }
+        },
+        "authority": {
+          "$ref": "#/$defs/reportAuthority"
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "governedUnit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id",
+        "bodyDigest",
+        "bytes"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "section",
+            "practice"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/unitId"
+        },
+        "bodyDigest": {
+          "$ref": "#/$defs/digest"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "baselineAlias": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "alias",
+        "canonicalTarget",
+        "isSymlink"
+      ],
+      "properties": {
+        "alias": {
+          "$ref": "#/$defs/instructionTarget"
+        },
+        "canonicalTarget": {
+          "$ref": "#/$defs/instructionTarget"
+        },
+        "isSymlink": {
+          "type": "boolean"
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "baselineFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonicalTarget",
+        "recordedAt",
+        "fileDigest",
+        "bytes",
+        "toolingState",
+        "toolingRev",
+        "toolingBodySha256",
+        "toolingAtEof",
+        "surroundingPartsDigest",
+        "eofTrimmedUserDigest",
+        "units"
+      ],
+      "properties": {
+        "canonicalTarget": {
+          "$ref": "#/$defs/instructionTarget"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/isoUtc"
+        },
+        "fileDigest": {
+          "$ref": "#/$defs/digest"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "toolingState": {
+          "$ref": "#/$defs/toolingState"
+        },
+        "toolingRev": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 999999
+        },
+        "toolingBodySha256": {
+          "$ref": "#/$defs/nullableSha256Hex"
+        },
+        "toolingAtEof": {
+          "type": "boolean"
+        },
+        "surroundingPartsDigest": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "eofTrimmedUserDigest": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/governedUnit"
+          }
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "baselineDocument": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "recordedAt",
+        "workspaceDigest",
+        "gitHead",
+        "scope",
+        "explicitTargets",
+        "aliases",
+        "files",
+        "authority"
+      ],
+      "properties": {
+        "contractVersion": {
+          "type": "string",
+          "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+        },
+        "schema": {
+          "const": "mnstry.atelier-instructions-baseline@v1"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/isoUtc"
+        },
+        "workspaceDigest": {
+          "$ref": "#/$defs/digest"
+        },
+        "gitHead": {
+          "$ref": "#/$defs/nullableGitOid"
+        },
+        "scope": {
+          "enum": [
+            "root",
+            "explicit"
+          ]
+        },
+        "explicitTargets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/instructionTarget"
+          }
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/baselineAlias"
+          }
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/baselineFile"
+          }
+        },
+        "authority": {
+          "$ref": "#/$defs/baselineAuthority"
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "unitChanges": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "added",
+        "removed",
+        "modified",
+        "unchanged"
+      ],
+      "properties": {
+        "added": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unitId"
+          }
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unitId"
+          }
+        },
+        "modified": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unitId"
+          }
+        },
+        "unchanged": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unitId"
+          }
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "nullableUnitChanges": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/unitChanges"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "statusAliasEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "alias",
+        "canonicalTarget",
+        "previousCanonicalTarget",
+        "isSymlink",
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "alias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "canonicalTarget": {
+          "$ref": "#/$defs/nullableInstructionTarget"
+        },
+        "previousCanonicalTarget": {
+          "$ref": "#/$defs/nullableInstructionTarget"
+        },
+        "isSymlink": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "unchanged",
+            "added",
+            "removed",
+            "retargeted",
+            "invalid"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "statusFileEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonicalTarget",
+        "status",
+        "recordedAt",
+        "fileDigest",
+        "previousFileDigest",
+        "bytes",
+        "byteDelta",
+        "toolingState",
+        "toolingRev",
+        "unitChanges",
+        "reason"
+      ],
+      "properties": {
+        "canonicalTarget": {
+          "$ref": "#/$defs/instructionTarget"
+        },
+        "status": {
+          "enum": [
+            "unchanged",
+            "tooling-only-changed",
+            "changed",
+            "added",
+            "removed",
+            "malformed"
+          ]
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/nullableIsoUtc"
+        },
+        "fileDigest": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "previousFileDigest": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "byteDelta": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolingState": {
+          "$ref": "#/$defs/nullableToolingState"
+        },
+        "toolingRev": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 999999
+        },
+        "unitChanges": {
+          "$ref": "#/$defs/nullableUnitChanges"
+        },
+        "reason": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "statusDiagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "file",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "file": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    },
+    "baselineStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "generatedAt",
+        "ok",
+        "status",
+        "baselinePresent",
+        "needsReview",
+        "mode",
+        "scope",
+        "explicitTargets",
+        "recordedAt",
+        "gitHead",
+        "reviewDigest",
+        "summary",
+        "aliases",
+        "files",
+        "removedFromBaseline",
+        "warnings",
+        "errors",
+        "authority"
+      ],
+      "properties": {
+        "contractVersion": {
+          "type": "string",
+          "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+        },
+        "schema": {
+          "const": "mnstry.atelier-instructions-baseline-status@v1"
+        },
+        "generatedAt": {
+          "$ref": "#/$defs/isoUtc"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "no-baseline",
+            "workspace-mismatch",
+            "clean",
+            "review-recommended",
+            "error"
+          ]
+        },
+        "baselinePresent": {
+          "type": "boolean"
+        },
+        "needsReview": {
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "merge",
+            "replace"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "root",
+            "explicit"
+          ]
+        },
+        "explicitTargets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/nullableIsoUtc"
+        },
+        "gitHead": {
+          "$ref": "#/$defs/nullableGitOid"
+        },
+        "reviewDigest": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files",
+            "unchanged",
+            "toolingOnlyChanged",
+            "changed",
+            "added",
+            "removed",
+            "malformed",
+            "aliasRetargeted",
+            "aliasAdded",
+            "aliasRemoved",
+            "aliasInvalid"
+          ],
+          "properties": {
+            "files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unchanged": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "toolingOnlyChanged": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "changed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "added": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "removed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "malformed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "aliasRetargeted": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "aliasAdded": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "aliasRemoved": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "aliasInvalid": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ext": {
+              "type": "object",
+              "maxProperties": 0
+            }
+          }
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/statusAliasEntry"
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/statusFileEntry"
+          }
+        },
+        "removedFromBaseline": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "aliases",
+            "files"
+          ],
+          "properties": {
+            "aliases": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/instructionTarget"
+              }
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/instructionTarget"
+              }
+            },
+            "ext": {
+              "type": "object",
+              "maxProperties": 0
+            }
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/statusDiagnostic"
+          }
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/statusDiagnostic"
+          }
+        },
+        "authority": {
+          "$ref": "#/$defs/reportAuthority"
+        },
+        "ext": {
+          "type": "object",
+          "maxProperties": 0
+        }
+      }
+    }
+  }
+}

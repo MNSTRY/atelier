@@ -1,0 +1,22 @@
+{
+  "ok": true,
+  "schema": "mnstry.atelier-instructions-observation-receipt@v1",
+  "observation": {
+    "id": "event-0123456789abcdef0123456789abcdef",
+    "workflowKey": "docs.check",
+    "version": 1,
+    "signal": "missing-guidance",
+    "target": "AGENTS.md",
+    "section": "docs-workflow",
+    "host": "claude",
+    "outcome": "missing",
+    "observedAt": "2026-12-02T00:00:00.000Z",
+    "note": "disallowed prose field"
+  },
+  "storage": ".atelier-local/instruction-steward/observations.ndjson",
+  "authority": {
+    "telemetry": false,
+    "egress": false,
+    "promptCapture": false
+  }
+}

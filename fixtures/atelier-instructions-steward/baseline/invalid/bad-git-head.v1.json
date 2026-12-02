@@ -1,0 +1,37 @@
+{
+  "schema": "mnstry.atelier-instructions-baseline@v1",
+  "recordedAt": "2026-12-02T00:00:00.000Z",
+  "workspaceDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "gitHead": "not-a-sha",
+  "scope": "root",
+  "explicitTargets": [],
+  "aliases": [
+    {
+      "alias": "AGENTS.md",
+      "canonicalTarget": "AGENTS.md",
+      "isSymlink": false
+    }
+  ],
+  "files": [
+    {
+      "canonicalTarget": "AGENTS.md",
+      "recordedAt": "2026-12-02T00:00:00.000Z",
+      "fileDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "bytes": 256,
+      "toolingState": "current",
+      "toolingRev": 1,
+      "toolingBodySha256": "7f8524363cc6fc5403b3de21315d8657f6b7d97323a6981fd6c95dfbee4e4077",
+      "toolingAtEof": true,
+      "surroundingPartsDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "eofTrimmedUserDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "units": []
+    }
+  ],
+  "authority": {
+    "telemetry": false,
+    "egress": false,
+    "promptCapture": false,
+    "sourceMutation": false,
+    "runtimeMutation": false
+  }
+}

@@ -20,6 +20,25 @@ import {
   normalizeBlockBody,
   renderToolingBlock,
 } from './tooling-block.mjs'
+import {
+  MAX_INSTRUCTION_TARGET_BYTES,
+  MAX_INSTRUCTION_TARGET_SEGMENTS,
+  extractInlineCodeSpans,
+  normalizeSyntacticInstructionTarget,
+  parseGovernedUnits,
+  scanMarkdownLines,
+  stripInlineCodeSpans,
+} from './units.mjs'
+
+export { parseGovernedUnits, scanMarkdownLines }
+
+export function sanitizeDiagnosticTarget(raw) {
+  try {
+    return normalizeSyntacticInstructionTarget(raw)
+  } catch {
+    return '<invalid-target>'
+  }
+}
 
 export const ATELIER_INSTRUCTIONS_STATUS_SCHEMA = 'mnstry.atelier-instructions-status@v1'
 export const ATELIER_INSTRUCTIONS_PLAN_SCHEMA = 'mnstry.atelier-instructions-plan@v1'
@@ -35,7 +54,7 @@ export const HOST_SIZE_BUDGET_BYTES = Object.freeze({
 })
 
 const KNOWN_SUBCOMMANDS = Object.freeze({
-  instructions: new Set(['status', 'sync', 'remove', 'audit']),
+  instructions: new Set(['status', 'sync', 'remove', 'audit', 'observe', 'candidates', 'baseline']),
   skills: new Set(['audit', 'observe', 'candidates', 'sync']),
   practice: new Set(['plan', 'apply', 'status', 'context', 'recover', 'abandon']),
   enroll: new Set(['documents']),
@@ -81,93 +100,6 @@ function safeErrorMessage(error, fallback) {
   return typeof error?.code === 'string' ? `${fallback} (${error.code})` : fallback
 }
 
-function assertValidUtf8(buffer) {
-  try {
-    new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer)
-  } catch {
-    throw new Error('instruction file is not valid UTF-8 text')
-  }
-}
-
-/**
- * Scan raw UTF-8 bytes into line records with exact byte offsets and fence state.
- * Preserves UTF-8 BOM at bytes 0..3 by starting line 1 at byte offset 3 when present.
- */
-export function scanMarkdownLines(inputBuffer) {
-  const buffer = Buffer.isBuffer(inputBuffer) ? inputBuffer : Buffer.from(inputBuffer)
-  assertValidUtf8(buffer)
-  const hasBom = buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
-  const lines = []
-  let pos = hasBom ? 3 : 0
-  let activeFence = null
-
-  while (pos < buffer.length) {
-    const startByte = pos
-    let i = pos
-    while (i < buffer.length && buffer[i] !== 0x0a && buffer[i] !== 0x0d) {
-      i += 1
-    }
-    const contentEndByte = i
-    let eol = ''
-    let endByte = i
-    if (i < buffer.length && buffer[i] === 0x0d) {
-      if (i + 1 < buffer.length && buffer[i + 1] === 0x0a) {
-        eol = '\r\n'
-        endByte = i + 2
-      } else {
-        eol = '\r'
-        endByte = i + 1
-      }
-    } else if (i < buffer.length && buffer[i] === 0x0a) {
-      eol = '\n'
-      endByte = i + 1
-    }
-    const text = buffer.subarray(startByte, contentEndByte).toString('utf8')
-
-    let inFence = false
-    let isFenceDelimiter = false
-    if (!activeFence) {
-      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text)
-      if (open) {
-        const fence = open[1]
-        const info = open[2]
-        const char = fence[0]
-        if (char === '~' || !info.includes('`')) {
-          activeFence = { char, length: fence.length, startLine: lines.length + 1 }
-          inFence = true
-          isFenceDelimiter = true
-        }
-      }
-    } else {
-      inFence = true
-      const close = /^ {0,3}(`+|~+)[ \t]*$/.exec(text)
-      if (close && close[1][0] === activeFence.char && close[1].length >= activeFence.length) {
-        activeFence = null
-        isFenceDelimiter = true
-      }
-    }
-
-    lines.push({
-      lineNumber: lines.length + 1,
-      startByte,
-      contentEndByte,
-      endByte,
-      eol,
-      text,
-      inFence,
-      isFenceDelimiter,
-    })
-    pos = endByte
-  }
-
-  return {
-    hasBom,
-    lines,
-    unclosedFenceAtEof: activeFence !== null,
-    unclosedFenceStartLine: activeFence?.startLine ?? null,
-  }
-}
-
 export function detectDominantEol(lines) {
   let crlf = 0
   let lf = 0
@@ -192,10 +124,10 @@ function parseStartMarkerLine(trimmedRight, currentRev) {
   for (const token of tokens) {
     const kv = /^([a-z][a-z0-9_-]*)=([^\s]+)$/.exec(token)
     if (!kv) {
-      return { validSyntax: false, malformedReason: `malformed tooling attribute entry: ${token}` }
+      return { validSyntax: false, malformedReason: 'malformed tooling attribute entry' }
     }
     if (attrs.has(kv[1])) {
-      return { validSyntax: false, malformedReason: `duplicate tooling attribute: ${kv[1]}` }
+      return { validSyntax: false, malformedReason: 'duplicate tooling attribute' }
     }
     attrs.set(kv[1], kv[2])
   }
@@ -212,7 +144,7 @@ function parseStartMarkerLine(trimmedRight, currentRev) {
   if (extraKeys.length && rev <= currentRev) {
     return {
       validSyntax: false,
-      malformedReason: `unknown attribute(s) in tooling start marker: ${extraKeys.join(', ')}`,
+      malformedReason: 'unknown attribute(s) in tooling start marker',
     }
   }
   return { validSyntax: true, rev, sha256: shaRaw, extraKeys }
@@ -294,12 +226,16 @@ export function parseToolingBlock(
     reason,
   })
 
+  const formatLineList = (nums) => (
+    nums.length <= 10 ? nums.join(', ') : `${nums.slice(0, 10).join(', ')} (+${nums.length - 10} more)`
+  )
+
   if (strayToolingLines.length) {
-    return makeMalformed(`invalid atelier:tooling marker at line(s) ${strayToolingLines.join(', ')}`, strayToolingLines)
+    return makeMalformed(`invalid atelier:tooling marker at line(s) ${formatLineList(strayToolingLines)}`, strayToolingLines)
   }
   if (starts.length > 1 || ends.length > 1) {
     const nums = [...starts, ...ends].map((m) => m.line.lineNumber).sort((a, b) => a - b)
-    return makeMalformed(`duplicate atelier:tooling markers at line(s) ${nums.join(', ')}`, nums)
+    return makeMalformed(`duplicate atelier:tooling markers at line(s) ${formatLineList(nums)}`, nums)
   }
   if (starts.length !== ends.length) {
     const only = starts[0] ?? ends[0]
@@ -493,21 +429,16 @@ export function computeRemovedBytes(originalBuffer, parsed) {
  * Resolve an in-repo instruction path without calling `within()` on symlinks first,
  * walking every segment with `lstatSync` to prevent escapes, cycles, or unrelated links.
  */
-function resolveInstructionPath(realRoot, storedRoot, aliasInput) {
-  if (typeof aliasInput !== 'string' || aliasInput.length === 0) {
-    return { alias: String(aliasInput), exists: false, error: 'instruction target must be a non-empty relative path' }
-  }
-  if (aliasInput.includes('\\') || path.isAbsolute(aliasInput)) {
-    return { alias: aliasInput, exists: false, error: 'instruction target must be a repository-relative POSIX path' }
-  }
-  const normalizedAlias = aliasInput.replace(/^(?:\.\/)+/, '')
-  if (!normalizedAlias) {
-    return { alias: aliasInput, exists: false, error: 'instruction target must be a non-empty relative path' }
-  }
+export function resolveInstructionPath(realRoot, storedRoot, aliasInput) {
+  let normalizedAlias
   try {
-    relativeFile(normalizedAlias)
+    normalizedAlias = normalizeSyntacticInstructionTarget(aliasInput)
   } catch (error) {
-    return { alias: aliasInput, exists: false, error: error.message }
+    return {
+      alias: '<invalid-target>',
+      exists: false,
+      error: error.message || 'instruction target must be a repository-relative POSIX path',
+    }
   }
 
   let parts = normalizedAlias.split('/')
@@ -619,8 +550,8 @@ function resolveInstructionPath(realRoot, storedRoot, aliasInput) {
       return {
         alias: normalizedAlias,
         exists: true,
-        canonicalTarget,
-        error: `instruction target must resolve to AGENTS.md, CLAUDE.md, or GEMINI.md (got ${canonicalTarget})`,
+        canonicalTarget: null,
+        error: 'instruction target must resolve to AGENTS.md, CLAUDE.md, or GEMINI.md',
       }
     }
 
@@ -667,12 +598,27 @@ export function detectClaudeImportDirectives(buffer) {
   return directives
 }
 
+export function dedupeExplicitInstructionTargets(explicitTargets = []) {
+  const seen = new Set()
+  const out = []
+  for (const raw of explicitTargets) {
+    const norm = sanitizeDiagnosticTarget(raw)
+    const key = norm === '<invalid-target>' ? `raw:${String(raw)}` : norm
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(norm === '<invalid-target>' ? raw : norm)
+  }
+  return out
+}
+
 export function resolveInstructionTargets(
   rootDir,
   {
     explicitTargets = [],
+    extraAliases = [],
     currentRev = CURRENT_TOOLING_REV,
     revLedger = TOOLING_REV_LEDGER,
+    includeImportStubs = false,
   } = {},
 ) {
   const realRoot = fs.realpathSync(path.resolve(rootDir))
@@ -681,10 +627,14 @@ export function resolveInstructionTargets(
 
   let candidateAliases
   if (hasExplicit) {
-    candidateAliases = [...new Set(explicitTargets)]
+    candidateAliases = dedupeExplicitInstructionTargets(explicitTargets)
   } else {
     const rootEntries = new Set(fs.readdirSync(storedRoot))
-    candidateAliases = ROOT_INSTRUCTION_NAMES.filter((name) => rootEntries.has(name))
+    const rootFound = ROOT_INSTRUCTION_NAMES.filter((name) => rootEntries.has(name))
+    const normalizedExtras = (Array.isArray(extraAliases) ? extraAliases : [])
+      .map((a) => String(a).replace(/^(?:\.\/)+/, ''))
+      .filter((a) => a && !rootFound.includes(a))
+    candidateAliases = [...new Set([...rootFound, ...normalizedExtras])]
   }
 
   const resolvedList = candidateAliases.map((alias) => {
@@ -706,6 +656,7 @@ export function resolveInstructionTargets(
   )
 
   const byCanonical = new Map()
+  const aliasEntries = []
   const invalidTargets = []
   const missingTargets = []
   const skippedImports = []
@@ -722,7 +673,8 @@ export function resolveInstructionTargets(
     }
 
     if (
-      path.posix.basename(item.canonicalTarget) === 'CLAUDE.md'
+      !includeImportStubs
+      && path.posix.basename(item.canonicalTarget) === 'CLAUDE.md'
       && item.importDirectives.length > 0
     ) {
       const agentsExistsOnDisk = agentsPresent
@@ -736,12 +688,16 @@ export function resolveInstructionTargets(
         })
       } else if (!hasExplicit) {
         const hasOwnToolingBlock = item.parsed.state !== 'absent'
+        const stubUnits = parseGovernedUnits(item.buffer, { toolingParsed: item.parsed })
         skippedImports.push({
           alias: item.alias,
           canonicalTarget: item.canonicalTarget,
           imports: 'AGENTS.md',
           state: item.parsed.state,
           hasOwnToolingBlock,
+          governedUnits: stubUnits.units,
+          governedUnitErrors: stubUnits.errors,
+          governedUnitWarnings: stubUnits.warnings,
         })
         if (hasOwnToolingBlock) {
           warnings.push({
@@ -762,6 +718,12 @@ export function resolveInstructionTargets(
       }
     }
 
+    aliasEntries.push({
+      alias: item.alias,
+      canonicalTarget: item.canonicalTarget,
+      isSymlink: Boolean(item.sawSymlink),
+    })
+
     const existing = byCanonical.get(item.canonicalTarget)
     if (existing) {
       if (!existing.aliases.includes(item.alias)) existing.aliases.push(item.alias)
@@ -773,10 +735,13 @@ export function resolveInstructionTargets(
     })
   }
 
+  aliasEntries.sort((left, right) => stableCompare(left.alias, right.alias))
+
   return {
     root: storedRoot,
     explicit: hasExplicit,
     targets: [...byCanonical.values()],
+    aliases: aliasEntries,
     invalidTargets,
     missingTargets,
     skippedImports,
@@ -798,12 +763,12 @@ function summarizeBlockDiff({ action, parsed, currentRev, shippedHash }) {
   }
 }
 
-function resolveReadOnlyRoot(inputRoot) {
+export function resolveReadOnlyRoot(inputRoot) {
   const resolved = path.resolve(inputRoot || process.cwd())
   try {
-    return workspaceRoot(resolved, { write: false })
+    return realPathAsStored(workspaceRoot(resolved, { write: false }))
   } catch {
-    return realPathAsStored(fs.realpathSync(resolved))
+    return realPathAsStored(resolved)
   }
 }
 
@@ -818,27 +783,35 @@ export function inspectInstructionStatus({
   const shippedHash = revLedger[currentRev] ?? CURRENT_TOOLING_SHA256
   const practicePending = inspectPendingPracticeTransaction(root)
 
-  const files = resolved.targets.map((item) => ({
-    alias: item.aliases[0],
-    aliases: item.aliases,
-    canonicalTarget: item.canonicalTarget,
-    sawSymlink: item.sawSymlink,
-    hardLinked: item.hardLinked,
-    bytes: item.buffer.length,
-    digest: digest(item.buffer),
-    state: item.parsed.state,
-    reason: item.parsed.reason,
-    marker: item.parsed.marker,
-    malformedLines: item.parsed.malformedLines,
-    needsSync: ['absent', 'stale', 'marker-repair', 'drifted'].includes(item.parsed.state),
-  }))
+  const files = resolved.targets.map((item) => {
+    const unitScan = parseGovernedUnits(item.buffer, { toolingParsed: item.parsed })
+    return {
+      alias: item.aliases[0],
+      aliases: item.aliases,
+      canonicalTarget: item.canonicalTarget,
+      sawSymlink: item.sawSymlink,
+      hardLinked: item.hardLinked,
+      bytes: item.buffer.length,
+      digest: digest(item.buffer),
+      state: item.parsed.state,
+      reason: item.parsed.reason,
+      marker: item.parsed.marker,
+      malformedLines: item.parsed.malformedLines,
+      governedUnits: unitScan.units,
+      governedUnitErrors: unitScan.errors,
+      governedUnitWarnings: unitScan.warnings,
+      needsSync: ['absent', 'stale', 'marker-repair', 'drifted'].includes(item.parsed.state),
+    }
+  })
 
   const hasMalformed = files.some((f) => f.state === 'malformed') || resolved.invalidTargets.length > 0
+  const hasUnitErrors = files.some((f) => f.governedUnitErrors.length > 0)
+    || resolved.skippedImports.some((s) => (s.governedUnitErrors?.length ?? 0) > 0)
   const hasMissingExplicit = resolved.explicit && resolved.missingTargets.length > 0
 
   return {
     schema: ATELIER_INSTRUCTIONS_STATUS_SCHEMA,
-    ok: !hasMalformed && !hasMissingExplicit,
+    ok: !hasMalformed && !hasUnitErrors && !hasMissingExplicit,
     guidanceRev: currentRev,
     shippedSha256: shippedHash,
     practiceTransactionPending: practicePending.pending,
@@ -1191,65 +1164,9 @@ export function applyInstructionRemove(options = {}) {
   return applyPlan({ ...options, operation: 'remove' })
 }
 
-function stripInlineCodeSpans(lineText) {
-  let out = ''
-  let i = 0
-  while (i < lineText.length) {
-    if (lineText[i] !== '`') {
-      out += lineText[i]
-      i += 1
-      continue
-    }
-    let tickLen = 0
-    while (i + tickLen < lineText.length && lineText[i + tickLen] === '`') tickLen += 1
-    const closeIdx = findClosingBackticks(lineText, i + tickLen, tickLen)
-    if (closeIdx === -1) {
-      out += lineText.slice(i, i + tickLen)
-      i += tickLen
-    } else {
-      i = closeIdx + tickLen
-    }
-  }
-  return out
-}
-
-function findClosingBackticks(text, startIndex, tickLen) {
-  let i = startIndex
-  while (i < text.length) {
-    if (text[i] === '`') {
-      let run = 0
-      while (i + run < text.length && text[i + run] === '`') run += 1
-      if (run === tickLen) return i
-      i += run
-    } else {
-      i += 1
-    }
-  }
-  return -1
-}
-
-function extractInlineCodeSpans(lineText) {
-  const spans = []
-  let i = 0
-  while (i < lineText.length) {
-    if (lineText[i] !== '`') {
-      i += 1
-      continue
-    }
-    let tickLen = 0
-    while (i + tickLen < lineText.length && lineText[i + tickLen] === '`') tickLen += 1
-    const closeIdx = findClosingBackticks(lineText, i + tickLen, tickLen)
-    if (closeIdx === -1) {
-      i += tickLen
-    } else {
-      spans.push(lineText.slice(i + tickLen, closeIdx))
-      i = closeIdx + tickLen
-    }
-  }
-  return spans
-}
-
 const PLACEHOLDER_TOKEN = /^(?:<[^>]+>|\[[^\]]+\]|\.\.\.|[A-Z][A-Z0-9_]{1,}|[a-z]+(?:\|[a-z-]+)+)$/
+const SAFE_AUDIT_TOKEN = /^[a-z0-9][a-z0-9:_-]{0,31}$/
+const SAFE_AUDIT_FLAG = /^--?[a-z0-9][a-z0-9-]{0,31}$/
 
 function auditCommandText(snippet, file, lineNumber, findings) {
   const regex = /(?:^|[;&|(\s])(?:npx\s+--no-install\s+)?(atelier|mnstry-atelier)(?:\s+([^\n`;&|)]+))?/g
@@ -1267,7 +1184,7 @@ function auditCommandText(snippet, file, lineNumber, findings) {
         code: 'unknown-atelier-flag',
         file,
         line: lineNumber,
-        message: `unrecognized leading atelier option "${first}"`,
+        message: SAFE_AUDIT_FLAG.test(first) ? `unrecognized leading atelier option "${first}"` : 'unrecognized leading atelier option',
       })
       continue
     }
@@ -1281,7 +1198,7 @@ function auditCommandText(snippet, file, lineNumber, findings) {
         code: 'unknown-atelier-command',
         file,
         line: lineNumber,
-        message: `unknown atelier command "${first}"`,
+        message: SAFE_AUDIT_TOKEN.test(first) ? `unknown atelier command "${first}"` : 'unknown atelier command',
       })
       continue
     }
@@ -1292,7 +1209,9 @@ function auditCommandText(snippet, file, lineNumber, findings) {
         code: 'unknown-atelier-subcommand',
         file,
         line: lineNumber,
-        message: `unknown subcommand "${second}" for "atelier ${first}"`,
+        message: SAFE_AUDIT_TOKEN.test(second)
+          ? `unknown subcommand "${second}" for "atelier ${first}"`
+          : `unknown subcommand for "atelier ${first}"`,
       })
     }
   }
@@ -1322,7 +1241,7 @@ export function auditInstructions({
 
   let candidateAliases
   if (hasExplicit) {
-    candidateAliases = [...new Set(explicitTargets)]
+    candidateAliases = dedupeExplicitInstructionTargets(explicitTargets)
   } else {
     const rootEntries = new Set(fs.readdirSync(storedRoot))
     candidateAliases = ROOT_INSTRUCTION_NAMES.filter((name) => rootEntries.has(name))
@@ -1338,7 +1257,7 @@ export function auditInstructions({
       findings.push({
         severity: 'error',
         code: 'invalid-instruction-target',
-        file: alias,
+        file: res.alias,
         line: null,
         message: res.error,
       })
@@ -1349,9 +1268,9 @@ export function auditInstructions({
         findings.push({
           severity: 'error',
           code: 'missing-instruction-target',
-          file: alias,
+          file: res.alias,
           line: null,
-          message: `instruction file ${alias} does not exist`,
+          message: `instruction file ${res.alias} does not exist`,
         })
       }
       continue
@@ -1372,11 +1291,14 @@ export function auditInstructions({
       continue
     }
 
-    seenCanonicals.set(res.canonicalTarget, { res, parsed })
+    seenCanonicals.set(res.canonicalTarget, { res, parsed, unitScan: null })
 
     const basename = path.posix.basename(res.canonicalTarget)
     const budget = HOST_SIZE_BUDGET_BYTES[basename] ?? 40960
     const directives = basename === 'CLAUDE.md' ? detectClaudeImportDirectives(res.buffer) : []
+    const unitScan = parseGovernedUnits(res.buffer, { toolingParsed: parsed })
+    seenCanonicals.get(res.canonicalTarget).unitScan = unitScan
+    seenCanonicals.get(res.canonicalTarget).directives = directives
 
     files.push({
       alias,
@@ -1386,6 +1308,7 @@ export function auditInstructions({
       state: parsed.state,
       marker: parsed.marker,
       importDirectives: directives,
+      governedUnits: unitScan.units,
     })
 
     if (parsed.state === 'malformed') {
@@ -1395,6 +1318,25 @@ export function auditInstructions({
         file: res.canonicalTarget,
         line: parsed.malformedLines[0] ?? null,
         message: parsed.reason,
+      })
+    }
+
+    for (const unitErr of unitScan.errors) {
+      findings.push({
+        severity: 'error',
+        code: unitErr.code,
+        file: res.canonicalTarget,
+        line: unitErr.line,
+        message: unitErr.message,
+      })
+    }
+    for (const unitWarn of unitScan.warnings) {
+      findings.push({
+        severity: 'warning',
+        code: unitWarn.code,
+        file: res.canonicalTarget,
+        line: unitWarn.line,
+        message: unitWarn.message,
       })
     }
 
@@ -1440,13 +1382,33 @@ export function auditInstructions({
         const candidatePath = decodedTarget.startsWith('/')
           ? path.resolve(storedRoot, decodedTarget.slice(1))
           : path.resolve(fileDir, decodedTarget)
+        const safeLinkLabel = (
+          !cleanTarget.startsWith('/')
+          && !decodedTarget.startsWith('/')
+          && !cleanTarget.startsWith('~')
+          && !decodedTarget.startsWith('~')
+          && !path.posix.isAbsolute(cleanTarget)
+          && !path.posix.isAbsolute(decodedTarget)
+          && !path.win32.isAbsolute(cleanTarget)
+          && !path.win32.isAbsolute(decodedTarget)
+          && !/^[A-Za-z]:/.test(cleanTarget)
+          && !/^[A-Za-z]:/.test(decodedTarget)
+          && !cleanTarget.includes(':')
+          && !decodedTarget.includes(':')
+          && !cleanTarget.includes('\\')
+          && !decodedTarget.includes('\\')
+          && !cleanTarget.split('/').some((seg) => seg === '..')
+          && !decodedTarget.split('/').some((seg) => seg === '..')
+          && !/%(?:2f|5c|3a)/i.test(cleanTarget)
+          && /^[A-Za-z0-9_./%+-]{1,128}$/.test(cleanTarget)
+        ) ? cleanTarget : null
         if (escapes(storedRoot, candidatePath)) {
           findings.push({
             severity: 'warning',
             code: 'link-escapes-repo',
             file: res.canonicalTarget,
             line: line.lineNumber,
-            message: `relative link "${rawTarget}" escapes repository root`,
+            message: 'relative link escapes repository root',
           })
           continue
         }
@@ -1459,7 +1421,9 @@ export function auditInstructions({
             code: 'broken-relative-link',
             file: res.canonicalTarget,
             line: line.lineNumber,
-            message: `relative link target "${rawTarget}" does not exist`,
+            message: safeLinkLabel
+              ? `relative link target "${safeLinkLabel}" does not exist`
+              : 'relative link target does not exist',
           })
           continue
         }
@@ -1469,7 +1433,9 @@ export function auditInstructions({
             code: 'link-escapes-repo',
             file: res.canonicalTarget,
             line: line.lineNumber,
-            message: `relative link "${rawTarget}" escapes repository root`,
+            message: safeLinkLabel
+              ? `relative link "${safeLinkLabel}" escapes repository root`
+              : 'relative link escapes repository root',
           })
         }
       }
@@ -1519,6 +1485,88 @@ export function auditInstructions({
             })
           }
         }
+      }
+    }
+  }
+
+  // Cross-host parity checks across two or more distinct canonical instruction files.
+  if (seenCanonicals.size >= 2) {
+    const entries = [...seenCanonicals.entries()].map(([canonicalTarget, info]) => ({
+      canonicalTarget,
+      basename: path.posix.basename(canonicalTarget),
+      ...info,
+    }))
+
+    // 1. Cross-host tooling block consistency (excluding @AGENTS.md stubs when AGENTS.md is present).
+    const independent = entries.filter(
+      (item) => !(item.basename === 'CLAUDE.md' && item.directives?.some((d) => d.target === 'AGENTS.md') && seenCanonicals.has('AGENTS.md')),
+    )
+    if (independent.length >= 2) {
+      const present = independent.filter((item) => item.parsed.state !== 'absent')
+      const absent = independent.filter((item) => item.parsed.state === 'absent')
+      const revs = [...new Set(present.map((item) => item.parsed.marker?.rev).filter((rev) => rev != null))]
+      if (present.length > 0 && absent.length > 0) {
+        findings.push({
+          severity: 'warning',
+          code: 'cross-host-tooling-mismatch',
+          file: absent[0].canonicalTarget,
+          line: null,
+          message: `${absent[0].canonicalTarget} lacks a tooling block while ${present[0].canonicalTarget} carries one`,
+        })
+      } else if (revs.length > 1) {
+        findings.push({
+          severity: 'warning',
+          code: 'cross-host-tooling-mismatch',
+          file: present[0].canonicalTarget,
+          line: present[0].parsed.startLine?.lineNumber ?? null,
+          message: `tooling block revisions differ across instruction files (${present.map((p) => `${p.canonicalTarget}:rev=${p.parsed.marker?.rev}`).join(', ')})`,
+        })
+      }
+    }
+
+    // 2. Cross-host section drift (same explicit section ID with differing digests; host-specific sections stay silent).
+    const sectionsById = new Map()
+    for (const item of entries) {
+      for (const unit of item.unitScan?.units ?? []) {
+        if (unit.kind !== 'section') continue
+        const list = sectionsById.get(unit.id) ?? []
+        list.push({ canonicalTarget: item.canonicalTarget, unit })
+        sectionsById.set(unit.id, list)
+      }
+    }
+    for (const [id, occurrences] of [...sectionsById.entries()].sort(([a], [b]) => stableCompare(a, b))) {
+      if (occurrences.length < 2) continue
+      const distinctDigests = new Set(occurrences.map((o) => o.unit.bodyDigest))
+      if (distinctDigests.size > 1) {
+        const second = occurrences[1]
+        findings.push({
+          severity: 'warning',
+          code: 'cross-host-section-drift',
+          file: second.canonicalTarget,
+          line: second.unit.startLine,
+          message: `governed section "${id}" differs across instruction files (${occurrences.map((o) => o.canonicalTarget).join(', ')})`,
+        })
+      }
+    }
+
+    // 3. Duplicated full host files (byte-identical distinct non-symlink files).
+    const byDigest = new Map()
+    for (const item of entries) {
+      if (item.res.sawSymlink || item.res.buffer.length === 0) continue
+      const fileDigest = digest(item.res.buffer)
+      const group = byDigest.get(fileDigest) ?? []
+      group.push(item.canonicalTarget)
+      byDigest.set(fileDigest, group)
+    }
+    for (const filesGroup of byDigest.values()) {
+      if (filesGroup.length >= 2) {
+        findings.push({
+          severity: 'warning',
+          code: 'duplicated-host-file',
+          file: filesGroup[1],
+          line: null,
+          message: `${filesGroup.join(' and ')} are byte-identical; prefer @AGENTS.md imports or a symlink instead of duplicating full files`,
+        })
       }
     }
   }

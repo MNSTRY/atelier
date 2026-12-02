@@ -1,0 +1,21 @@
+{
+  "schema": "mnstry.atelier-instructions-candidates@v1",
+  "generatedAt": "2026-12-02T00:00:00.000Z",
+  "ok": true,
+  "window": {
+    "mode": "all",
+    "cutoffs": {}
+  },
+  "candidates": [],
+  "observationCount": 0,
+  "includedObservationCount": 0,
+  "diagnostics": [],
+  "authority": {
+    "telemetry": false,
+    "egress": false,
+    "promptCapture": false,
+    "sourceMutation": true,
+    "runtimeMutation": false,
+    "applyEndpoint": null
+  }
+}

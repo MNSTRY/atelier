@@ -1,0 +1,58 @@
+{
+  "schema": "mnstry.atelier-instructions-candidates@v1",
+  "generatedAt": "2026-12-02T00:00:00.000Z",
+  "ok": true,
+  "window": {
+    "mode": "all",
+    "cutoffs": {}
+  },
+  "candidates": [
+    {
+      "scope": "workflow",
+      "workflowKey": "docs.check",
+      "workflows": [
+        "docs.check"
+      ],
+      "kind": "create",
+      "status": "eligible",
+      "alsoEligible": [],
+      "target": "AGENTS.md",
+      "aliases": [
+        "AGENTS.md"
+      ],
+      "section": null,
+      "targetPresent": true,
+      "sectionPresent": null,
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "evidenceCount": 3,
+      "qualifyingDays": 3,
+      "signals": {
+        "repeated-correction": 0,
+        "missing-guidance": 3,
+        "stale-guidance": 0,
+        "contradictory-guidance": 0,
+        "host-drift": 0,
+        "rule-ignored": 0,
+        "tool-adoption-miss": 0,
+        "successful-follow": 0,
+        "unused-section": 0,
+        "superseded-section": 0
+      },
+      "lastObservedAt": "2026-12-02T00:00:00.000Z"
+    }
+  ],
+  "observationCount": 3,
+  "includedObservationCount": 3,
+  "diagnostics": [],
+  "authority": {
+    "telemetry": false,
+    "egress": false,
+    "promptCapture": false,
+    "sourceMutation": false,
+    "runtimeMutation": false,
+    "applyEndpoint": null
+  }
+}
