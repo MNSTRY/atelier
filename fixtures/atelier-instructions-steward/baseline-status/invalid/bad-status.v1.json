@@ -1,0 +1,43 @@
+{
+  "schema": "mnstry.atelier-instructions-baseline-status@v1",
+  "generatedAt": "2026-12-02T00:00:00.000Z",
+  "ok": true,
+  "status": "bypassed",
+  "baselinePresent": true,
+  "needsReview": false,
+  "mode": "merge",
+  "scope": "root",
+  "explicitTargets": [],
+  "recordedAt": "2026-12-02T00:00:00.000Z",
+  "gitHead": null,
+  "reviewDigest": null,
+  "summary": {
+    "files": 0,
+    "unchanged": 0,
+    "toolingOnlyChanged": 0,
+    "changed": 0,
+    "added": 0,
+    "removed": 0,
+    "malformed": 0,
+    "aliasRetargeted": 0,
+    "aliasAdded": 0,
+    "aliasRemoved": 0,
+    "aliasInvalid": 0
+  },
+  "aliases": [],
+  "files": [],
+  "removedFromBaseline": {
+    "aliases": [],
+    "files": []
+  },
+  "warnings": [],
+  "errors": [],
+  "authority": {
+    "telemetry": false,
+    "egress": false,
+    "promptCapture": false,
+    "sourceMutation": false,
+    "runtimeMutation": false,
+    "applyEndpoint": null
+  }
+}

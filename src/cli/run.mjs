@@ -172,7 +172,7 @@ Core commands:
   architecture catalog|entry|resolve Inspect responsibility names and consumer bindings.
   trackable preview|execute|view     Follow adopted definitions and occurrence evidence.
   practice plan|apply|status|context Adopt scoped instruction guidance and inspect use.
-  instructions status|sync|remove|audit Manage Atelier tooling block & audit agent instructions.
+  instructions status|sync|remove|audit|observe|candidates|baseline Manage tooling block & governed instructions.
   skills audit|observe|candidates|sync Audit and manage local skill projections.
   capability seal|plan|apply|status Publish local capability bundles and govern adoption.
   harness                         Govern knowledge and build workflows.
@@ -227,10 +227,11 @@ Read a bounded JSON object from stdin in the intended Git workspace. Every reque
 Audit bundled skills or --root DIR [--peer DIR].
 Sync previews by default; applying requires --apply --confirm PLAN_DIGEST.
 Observations are local metadata, never automatic telemetry.`,
-    instructions: `Usage: ${c} instructions status|sync|remove|audit [--target FILE] [--json]
+    instructions: `Usage: ${c} instructions status|sync|remove|audit|observe|candidates|baseline [options]
 Inspect root agent instructions (AGENTS.md, CLAUDE.md, GEMINI.md), manage only
-the bounded Atelier tooling block via --apply --confirm PLAN_DIGEST, and run
-stateless instruction health audits. Surrounding user content is never modified.`,
+the bounded Atelier tooling block via --apply --confirm PLAN_DIGEST, run stateless
+audits, record content-free observations, inspect candidates, and record local
+reviewed baselines. Surrounding user content is never modified.`,
     coauthor: `Usage: ${c} coauthor start|read|event|recover
 
 Read one JSON request from stdin (maximum 1 MiB). Start takes {"config":{"id":"SESSION","fields":[{"id":"FIELD","source":{"ref":"packet.md","digest":"SHA256"}}]}}. Read/recover take {"sessionId":"SESSION"}. Event takes {"sessionId":"SESSION","event":{"id":"UNIQUE","expectedRevision":0,"type":"answer","text":"ANSWER"}}. Run from the intended Git workspace with ignored .atelier-local/. Saves are private drafts, never canonical source edits.`,

@@ -99,6 +99,9 @@
     "./contracts/atelier-instruction-adoption.v1.schema.json": {
       "tier": "beta"
     },
+    "./contracts/atelier-instructions-steward.v1.schema.json": {
+      "tier": "beta"
+    },
     "./contracts/atelier-intake.v1.schema.json": {
       "tier": "beta"
     },
@@ -307,6 +310,9 @@
       "tier": "experimental"
     },
     "./ingestion/processors": {
+      "tier": "beta"
+    },
+    "./instructions": {
       "tier": "beta"
     },
     "./ingestion/qualification": {

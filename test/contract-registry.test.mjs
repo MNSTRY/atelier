@@ -55,6 +55,10 @@ const INVALID_EXPECTATIONS = new Map([
   ['atelier-skill-candidates', new Map([['workflow-key.v1.json', /workflowKey.*must match pattern/]])],
   ['atelier-skill-plan', new Map([['delete-action.v1.json', /type.*must be equal to one of the allowed values/]])],
   ['atelier-skill-lock', new Map([['bad-digest.v1.json', /catalogDigest.*must match pattern/]])],
+  ['atelier-instructions-observation-receipt', new Map([['extra-field.v1.json', /observation must NOT have additional properties/]])],
+  ['atelier-instructions-candidates', new Map([['source-mutation.v1.json', /sourceMutation.*must be equal to constant/]])],
+  ['atelier-instructions-baseline', new Map([['bad-git-head.v1.json', /\/gitHead.*must match/]])],
+  ['atelier-instructions-baseline-status', new Map([['bad-status.v1.json', /\/status must be equal to one of the allowed values/]])],
   ['atelier-coauthor', new Map([
     ['authority.v1.json', /must NOT have additional properties/],
   ])],

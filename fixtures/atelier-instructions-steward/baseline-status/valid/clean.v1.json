@@ -1,0 +1,73 @@
+{
+  "schema": "mnstry.atelier-instructions-baseline-status@v1",
+  "generatedAt": "2026-12-02T00:00:00.000Z",
+  "ok": true,
+  "status": "clean",
+  "baselinePresent": true,
+  "needsReview": false,
+  "mode": "merge",
+  "scope": "root",
+  "explicitTargets": [],
+  "recordedAt": "2026-12-02T00:00:00.000Z",
+  "gitHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reviewDigest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+  "summary": {
+    "files": 1,
+    "unchanged": 1,
+    "toolingOnlyChanged": 0,
+    "changed": 0,
+    "added": 0,
+    "removed": 0,
+    "malformed": 0,
+    "aliasRetargeted": 0,
+    "aliasAdded": 0,
+    "aliasRemoved": 0,
+    "aliasInvalid": 0
+  },
+  "aliases": [
+    {
+      "alias": "AGENTS.md",
+      "canonicalTarget": "AGENTS.md",
+      "previousCanonicalTarget": "AGENTS.md",
+      "isSymlink": false,
+      "status": "unchanged",
+      "reason": null
+    }
+  ],
+  "files": [
+    {
+      "canonicalTarget": "AGENTS.md",
+      "status": "unchanged",
+      "recordedAt": "2026-12-02T00:00:00.000Z",
+      "fileDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "previousFileDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "bytes": 256,
+      "byteDelta": 0,
+      "toolingState": "current",
+      "toolingRev": 1,
+      "unitChanges": {
+        "added": [],
+        "removed": [],
+        "modified": [],
+        "unchanged": [
+          "build-policy"
+        ]
+      },
+      "reason": null
+    }
+  ],
+  "removedFromBaseline": {
+    "aliases": [],
+    "files": []
+  },
+  "warnings": [],
+  "errors": [],
+  "authority": {
+    "telemetry": false,
+    "egress": false,
+    "promptCapture": false,
+    "sourceMutation": false,
+    "runtimeMutation": false,
+    "applyEndpoint": null
+  }
+}

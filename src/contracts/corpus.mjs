@@ -74,6 +74,15 @@ export const CONTRACT_CORPUS = [
     name: `atelier-skill-${kind}`, contractFile: 'contracts/atelier-skill-steward.v1.schema.json',
     docPointer: `#/$defs/${definition}`, fixtureRoot: `fixtures/atelier-skill-steward/${kind}`, registry: true,
   })),
+  ...[
+    ['observation-receipt', 'observationReceipt'],
+    ['candidates', 'candidateReport'],
+    ['baseline', 'baselineDocument'],
+    ['baseline-status', 'baselineStatus'],
+  ].map(([kind, definition]) => ({
+    name: `atelier-instructions-${kind}`, contractFile: 'contracts/atelier-instructions-steward.v1.schema.json',
+    docPointer: `#/$defs/${definition}`, fixtureRoot: `fixtures/atelier-instructions-steward/${kind}`, registry: true,
+  })),
   {name: 'atelier-coauthor', contractFile: 'contracts/atelier-coauthor.v1.schema.json', fixtureRoot: 'fixtures/atelier-coauthor', registry: true},
   {name: 'atelier-review', contractFile: 'contracts/atelier-review.v1.schema.json', fixtureRoot: 'fixtures/atelier-review', registry: false},
   {
