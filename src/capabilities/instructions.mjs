@@ -3,7 +3,8 @@ import { createLearningStore } from '../learning/store.mjs'
 import { boundedLearningValue, learningDigest } from '../learning/contracts.mjs'
 import { bytesAt, digest, jsonAt, replaceJson, stat, within, workspaceRoot, writeNew } from './files.mjs'
 import { syncPrivateDirectory } from '../project/private-state.mjs'
-import { publishPrivateFile, withPrivateLock } from '../project/durable-state.mjs'
+import { publishPrivateFile } from '../project/durable-state.mjs'
+import { withInstructionOperationLock } from '../instructions/region-writer.mjs'
 import { exchangeFiles, probeExchange } from '../projection/obsidian/publication/exchange.mjs'
 import path from 'node:path'
 import Ajv from 'ajv/dist/2020.js'
@@ -22,10 +23,7 @@ function assertDocument(value) {
 
 const BASE = '.atelier-local/capabilities/instructions'
 const STATE = `${BASE}/state.json`, ACTIVE = `${BASE}/active.json`
-function withOperationLock(root, operation) {
-  within(root, BASE, { directory: true, create: true })
-  return withPrivateLock(within(root, `${BASE}/operation.lock`), operation)
-}
+const withOperationLock = withInstructionOperationLock
 const identifier = /^[a-z][a-z0-9-]{0,63}$/
 const clone = value => structuredClone(value)
 const seal = value => assertDocument({ ...value, digest: learningDigest(value) })
@@ -66,7 +64,7 @@ function selected(root, input) {
   const context = store.context({ scope: input.scope, harnessId: input.harnessId })
   const lesson = context.lessons.find(item => item.id === input.lessonId)
   if (!lesson || lesson.artifact.kind !== 'instruction') throw new Error('instruction requires current, scoped, explicitly activated learning')
-  if ([lesson.artifact.content, ...lesson.exceptions].some(text => text.includes('<!-- atelier:practice:'))) throw new Error('reserved instruction marker in guidance')
+  if ([lesson.artifact.content, ...lesson.exceptions].some(text => text.includes('<!-- atelier:'))) throw new Error('reserved instruction marker in guidance')
   return { context, lesson }
 }
 function prepare(root, options) {

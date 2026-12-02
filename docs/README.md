@@ -12,6 +12,7 @@ The [responsibility architecture](reference/architecture.md) and versioned contr
 
 ## Task guides
 
+- [Agent instructions harness](guides/instructions-harness.md)
 - [Atelier Sync: headless repository supervision](guides/atelier-sync.md)
 - [Capability stewardship](guides/capability-stewardship.md)
 - [Co-authoring with agents](guides/co-authoring.md)
