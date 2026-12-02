@@ -29,6 +29,7 @@ import { inspectPackageProvenance, legacyPackageSource } from './provenance.mjs'
 import { prepareUpgrade, applySavedUpgrade, upgradeOperationStatus, recoverUpgradeDryRun, explainSavedUpgrade } from './transaction.mjs'
 import { renderUpgradeExplanation } from './explanation.mjs'
 import { planConsumerClosure, runClosurePlanCommand } from './closure.mjs'
+import { summarizeInstructionsAdvisory } from '../instructions/steward.mjs'
 export { prepareUpgrade, applySavedUpgrade, upgradeOperationStatus, recoverUpgradeDryRun, explainSavedUpgrade }
 export { prepareTemplateUpgrade } from './transaction.mjs'
 export { planConsumerClosure }
@@ -708,6 +709,15 @@ export function runLockCommand(argv = process.argv.slice(2)) {
   process.exitCode = 1
 }
 
+function upgradeInstructionsNotice(configDir) {
+  if (!configDir) return null
+  const advisory = summarizeInstructionsAdvisory(configDir)
+  if (advisory.staleCount > 0 || advisory.driftedCount > 0 || advisory.malformedCount > 0 || advisory.error) {
+    return advisory
+  }
+  return null
+}
+
 export function runUpgradeCommand(argv = process.argv.slice(2)) {
   const args = parseArgs(argv)
   // `closure` plans against an explicit npm root, which need not be an Atelier
@@ -745,7 +755,8 @@ export function runUpgradeCommand(argv = process.argv.slice(2)) {
   const allowDirtyGenerated = Boolean(args['allow-dirty-generated'])
   if (args.check) {
     const report = checkAtelierLock(project)
-    console.log(JSON.stringify(report, null, 2))
+    const instructions = upgradeInstructionsNotice(project?.configDir)
+    console.log(JSON.stringify({ ...report, ...(instructions ? { instructions } : {}) }, null, 2))
     process.exit(report.ok ? 0 : 1)
   }
   if (args.apply) {
@@ -756,7 +767,8 @@ export function runUpgradeCommand(argv = process.argv.slice(2)) {
         allowDirtyGenerated,
         confirmBreaking,
       })
-      console.log(JSON.stringify(report, null, 2))
+      const instructions = upgradeInstructionsNotice(project?.configDir)
+      console.log(JSON.stringify({ ...report, ...(instructions ? { instructions } : {}) }, null, 2))
       process.exit(0)
     } catch (error) {
       console.error(error.message)
@@ -764,6 +776,7 @@ export function runUpgradeCommand(argv = process.argv.slice(2)) {
     }
   }
   const plan = planUpgrade({ project, allowDirtyGenerated, confirmBreaking })
-  console.log(JSON.stringify(plan, null, 2))
+  const instructions = upgradeInstructionsNotice(project?.configDir)
+  console.log(JSON.stringify({ ...plan, ...(instructions ? { instructions } : {}) }, null, 2))
   process.exit(plan.blockers.length ? 1 : 0)
 }

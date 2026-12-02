@@ -15,6 +15,7 @@ import {
 import { writeAtelierLock, loadAtelierLock, checkAtelierLock } from '../upgrade/upgrade.mjs'
 import { loadBoundaryPolicy, validateBoundaryPolicy } from '../boundary/policy.mjs'
 import { auditRepoIdentities } from '../project/repo-identity.mjs'
+import { summarizeInstructionsAdvisory } from '../instructions/steward.mjs'
 import {
   DEFAULT_ENROLLMENT_AUDIENCE,
   assertAudienceAllowed,
@@ -100,7 +101,7 @@ function writeLocalOverlay(project, { dryRun = false } = {}) {
   return { file, overlay, wrote: !dryRun }
 }
 
-function runSetup(argv) {
+function runSetup(argv, { includeInstructionsAdvisory = false } = {}) {
   const args = parseArgs(argv)
   const dryRun = Boolean(args['dry-run'])
   const repair = Boolean(args.yes || args.fix || args._[0] === 'doctor')
@@ -118,6 +119,7 @@ function runSetup(argv) {
   }
   if (!dryRun) state = ensureLocalState(project, { write: true })
   const overlay = writeLocalOverlay(project, { dryRun })
+  const instructions = includeInstructionsAdvisory ? summarizeInstructionsAdvisory(project.configDir) : null
   const report = {
     ok: true,
     command: 'setup',
@@ -127,6 +129,7 @@ function runSetup(argv) {
     ignore,
     overlay,
     repos: project.repos.map((repo) => ({ name: repo.name, path: repo.path, pathSource: repo.pathSource })),
+    ...(instructions ? { instructions } : {}),
   }
   console.log(JSON.stringify(report, null, 2))
 }
@@ -265,7 +268,8 @@ function runAdopt(argv) {
   const lockReport = checkAtelierLock(project)
   if (!lockReport.ok) throw new Error(`adopt lock check failed: ${lockReport.errors.join('; ')}`)
   const enrollment = enrollDocuments ? enrollmentReport(writeDocumentEnrollment(planDocumentEnrollment(project, { audience }))) : null
-  console.log(JSON.stringify({ ok: true, command: 'adopt', profile, target, projectPath, ...(enrollment ? { enrollment } : {}) }, null, 2))
+  const instructions = summarizeInstructionsAdvisory(target)
+  console.log(JSON.stringify({ ok: true, command: 'adopt', profile, target, projectPath, ...(enrollment ? { enrollment } : {}), instructions }, null, 2))
 }
 
 function runDoctor(argv) {
@@ -276,11 +280,12 @@ function runDoctor(argv) {
   const stateBefore = ensureLocalState(project, { write: false })
   let setup = null
   if (fix) {
-    runSetup(['--project', project.configPath, '--yes', ...(dryRun ? ['--dry-run'] : [])])
+    runSetup(['--project', project.configPath, '--yes', ...(dryRun ? ['--dry-run'] : [])], { includeInstructionsAdvisory: true })
     return
   }
   setup = { localState: stateBefore }
   const identity = auditRepoIdentities(project)
+  const instructions = summarizeInstructionsAdvisory(project.configDir)
   const ok = stateBefore.ignored && identity.ok
   console.log(JSON.stringify({
     ok,
@@ -289,6 +294,7 @@ function runDoctor(argv) {
     repos: project.repos.map((repo) => ({ name: repo.name, path: repo.path, pathSource: repo.pathSource, external: Boolean(repo.external) })),
     identity,
     setup,
+    instructions,
   }, null, 2))
   process.exit(ok ? 0 : 1)
 }

@@ -79,6 +79,7 @@ Core commands:
   architecture catalog|entry|resolve Inspect responsibility names and consumer bindings.
   trackable preview|execute|view     Follow adopted definitions and occurrence evidence.
   practice plan|apply|status|context Adopt scoped instruction guidance and inspect use.
+  instructions status|sync|remove|audit Manage Atelier tooling block & audit agent instructions.
   skills audit|observe|candidates|sync Audit and manage local skill projections.
   capability seal|plan|apply|status Publish local capability bundles and govern adoption.
   harness                         Govern knowledge and build workflows.
@@ -132,7 +133,8 @@ test('command map exposes the dispatch table for introspection', () => {
   assert.deepEqual(commandMap.get('knowledge'), ['src/commands/knowledge.mjs'])
   assert.deepEqual(commandMap.get('graphmark'), ['src/commands/graphmark.mjs'])
   assert.deepEqual(commandMap.get('check'), ['src/commands/check.mjs'])
-  assert.equal(commandMap.size, 74)
+  assert.deepEqual(commandMap.get('instructions'), ['src/commands/instructions.mjs'])
+  assert.equal(commandMap.size, 75)
   assert.deepEqual(commandMap.get('extension'), ['src/commands/extension.mjs'])
   assert.deepEqual(commandMap.get('extension:init'), ['src/commands/extension.mjs', 'init'])
   assert.deepEqual(commandMap.get('extension:bundle'), ['src/commands/extension.mjs', 'bundle'])
