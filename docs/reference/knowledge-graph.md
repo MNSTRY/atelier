@@ -282,9 +282,15 @@ or wikilinks report `link-target-unresolved`, `link-target-outside-enrolled-root
 resolve to enrolled documents; non-Markdown assets must use embed syntax (`![]()`
 or `![[]]`). Scanner bounds are measured in UTF-16 code units (inclusive: 999
 UTF-16 code units for link labels, 4,096 UTF-16 code units for destinations, and
-1,024 UTF-16 code units for inline titles); well-formed non-fragment links
+1,024 UTF-16 code units for inline titles); closed non-fragment links
 exceeding any bound emit `link-exceeds-scanner-limit` rather than being silently
-ignored. Any unrecognized flag exits 2.
+ignored. The scanner implements a bounded linear-time CommonMark subset covering
+inline links and embeds, reference-style links and definitions at block
+boundaries, wikilinks, outer links wrapping inline image embeds, backslash
+punctuation escapes, angle-bracket and balanced-parenthesis destinations, and
+inline titles; HTML entity decoding in destinations and nested reference-style
+image embeds inside inline link labels are outside the scanner subset. Any
+unrecognized flag exits 2.
 
 ## Projection Rules
 

@@ -551,19 +551,37 @@ test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments wh
     './guide(2026).md',
   )
 
-  // Sol R7 A7-2 & Opus A-N2: angle-bracket escapes (`\>`, `\\`) and reference destination unescaping with written targetRange
-  const angleEsc = 'See [a](<./missing\\>.md>) and [b](<./slash\\\\>).\n'
+  // Sol R7 A7-2, R8 A8-4 & Opus A-N2: angle-bracket escapes (`\>`, `\\`), escaped `#` before split,
+  // and reference destination unescaping with written targetRange preserved
+  const angleEsc = 'See [a](<./missing\\>.md>) and [b](<./slash\\\\>) and [c](./known.md\\#sec).\n'
   const angleEscLinks = scanMarkdownLinks(angleEsc)
-  assert.deepEqual(angleEscLinks.map((l) => l.href), ['./missing>.md', './slash\\'])
+  assert.deepEqual(
+    angleEscLinks.map((l) => ({ href: l.href, fragment: l.fragment })),
+    [
+      { href: './missing>.md', fragment: '' },
+      { href: './slash\\', fragment: '' },
+      { href: './known.md', fragment: '#sec' },
+    ],
+  )
   assert.equal(angleEsc.slice(angleEscLinks[0].targetRange.start, angleEscLinks[0].targetRange.end), './missing\\>.md')
-  const refEsc = 'See [a][r1] and [b][r2].\n\n[r1]: ./release\\(1\\).md\n[r2]: <./dir\\>one.md>\n'
+  assert.equal(angleEsc.slice(angleEscLinks[2].targetRange.start, angleEscLinks[2].targetRange.end), './known.md')
+  const refEsc = 'See [a][r1], [b][r2], and [c][r3].\n\n[r1]: ./release\\(1\\).md\n[r2]: <./dir\\>one.md>\n[r3]: ./known.md\\#sec\n'
   const refEscLinks = scanMarkdownLinks(refEsc)
-  assert.deepEqual(refEscLinks.map((l) => l.href), ['./release(1).md', './dir>one.md'])
+  assert.deepEqual(
+    refEscLinks.map((l) => ({ href: l.href, fragment: l.fragment })),
+    [
+      { href: './release(1).md', fragment: '' },
+      { href: './dir>one.md', fragment: '' },
+      { href: './known.md', fragment: '#sec' },
+    ],
+  )
   assert.equal(refEsc.slice(refEscLinks[0].targetRange.start, refEscLinks[0].targetRange.end), './release\\(1\\).md')
   assert.equal(refEsc.slice(refEscLinks[1].targetRange.start, refEscLinks[1].targetRange.end), './dir\\>one.md')
+  assert.equal(refEsc.slice(refEscLinks[2].targetRange.start, refEscLinks[2].targetRange.end), './known.md')
 
-  // Sol R7 A7-3: outer inline and reference links wrapping inline image embeds (`[![a](img)](href)` / `[![a](img)][ref]`)
-  const nestedImg = scanMarkdownLinks('[![a](./logo.png)](./outer.md) and [see ![b](./icon.png) here](./wrapped.md) and [![c](./pic.png)][ref].\n\n[ref]: ./ref-outer.md\n')
+  // Sol R7 A7-3, R8 A8-2 & Opus A8-N1: outer inline/ref links wrapping inline image embeds,
+  // backslash parity on `[`, `]`, `!` delimiters, and escaped brackets inside labels
+  const nestedImg = scanMarkdownLinks('[![a](./logo.png)](./outer.md) and [see ![b](./icon.png) here](./wrapped.md) and [![c](./pic.png)][ref] and [a \\] b](./escaped-close.md).\n\n[ref]: ./ref-outer.md\n')
   assert.deepEqual(
     nestedImg.map((l) => ({ href: l.href, embed: l.embed })),
     [
@@ -572,16 +590,27 @@ test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments wh
       { href: './wrapped.md', embed: false },
       { href: './icon.png', embed: true },
       { href: './pic.png', embed: true },
+      { href: './escaped-close.md', embed: false },
       { href: './ref-outer.md', embed: false },
     ],
   )
-  // CommonMark forbids links inside links (non-embed inner link must not create an outer link)
-  const linkInLink = scanMarkdownLinks('[[inner](./in.md)](./not-outer.md)\n')
-  assert.deepEqual(linkInLink.map((l) => l.href), ['./in.md'])
+  // CommonMark forbids links inside links and treats escaped `[`, `!`, `]` delimiters as literal text
+  assert.deepEqual(scanMarkdownLinks('[[inner](./in.md)](./not-outer.md)\n').map((l) => l.href), ['./in.md'])
+  assert.deepEqual(scanMarkdownLinks('[\\![a](./known.md)](./not-outer.md)\n').map((l) => l.href), ['./known.md'])
+  assert.deepEqual(scanMarkdownLinks('\\[![a](./logo.png)](./not-outer.md)\n').map((l) => l.href), ['./logo.png'])
+  assert.deepEqual(scanMarkdownLinks('[![i](p.png)\\](./not-outer.md)\n').map((l) => l.href), ['p.png'])
+  assert.deepEqual(scanMarkdownLinks('[x ![i](p.png)\\](./not-outer.md) y](./real-outer.md)\n').map((l) => l.href), ['./real-outer.md', 'p.png'])
+  assert.deepEqual(scanMarkdownLinks('[a\\](./not-link.md)\n'), [])
+  assert.deepEqual(scanMarkdownLinks('[a\\\\](./real-link.md)\n').map((l) => l.href), ['./real-link.md'])
 
-  // Sol R7 A7-N2: failed next-line reference definition does not swallow the following valid definition
-  const nextLineRollback = scanMarkdownLinks('[x][real]\n\n[not-a-def]:\n[real]: ./after-failed.md\n')
-  assert.deepEqual(nextLineRollback.map((l) => l.href), ['./after-failed.md'])
+  // Sol R8 A8-1: wikilinks inside Markdown link titles do not suppress the enclosing link
+  assert.deepEqual(scanMarkdownLinks('[a](./missing.md "see [[known]]")\n').map((l) => l.href), ['./missing.md'])
+
+  // Sol R8 A8-3 & Opus A8-N2: reference definitions cannot interrupt a paragraph (including
+  // after a failed next-line definition), while offset rollback still allows block-boundary recovery
+  assert.deepEqual(scanMarkdownLinks('[x][real]\n\n[incomplete]:\n[real]: ./not-a-def.md\n'), [])
+  assert.deepEqual(scanMarkdownLinks('[x][real]\n\nParagraph text\n[real]: ./not-a-def.md\n'), [])
+  assert.deepEqual(scanMarkdownLinks('[x][real]\n\n[incomplete]:\n# Heading\n[real]: ./after-heading.md\n').map((l) => l.href), ['./after-heading.md'])
 })
 
 test('strict links enforce angle-escaped destinations, unescaped reference destinations, and outer links wrapping images (Sol R7 A7-2/A7-3)', (t) => {
@@ -615,12 +644,21 @@ kg:
 ---
 
 - [valid ref][rel]
+- [valid escaped hash ref][rel-hash]
+- [valid escaped hash inline](./release(1).md\\#section)
 - [angle escape](<./missing\\>.md>)
 - [![logo](./logo.png)](./missing-badge-target.md)
 - [![logo ref](./logo.png)][missing-ref]
+- [\\![escaped-bang](./release(1).md)](./ignored-literal-1.md)
+- \\[![escaped-open](./logo.png)](./ignored-literal-2.md)
+- [a][mid-para-ref]
 
 [rel]: ./release\\(1\\).md
+[rel-hash]: ./release\\(1\\).md\\#section
 [missing-ref]: ./missing-ref-badge.md
+
+[incomplete]:
+[mid-para-ref]: ./ignored-mid-para.md
 `,
   )
   const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
@@ -629,7 +667,16 @@ kg:
   assert.ok(errors.some((e) => e.includes('missing>.md')))
   assert.ok(errors.some((e) => e.includes('missing-badge-target.md')))
   assert.ok(errors.some((e) => e.includes('missing-ref-badge.md')))
-  assert.equal(errors.some((e) => e.includes('release(1).md') || e.includes('logo.png')), false)
+  assert.equal(
+    errors.some(
+      (e) =>
+        e.includes('release(1).md') ||
+        e.includes('logo.png') ||
+        e.includes('ignored-literal') ||
+        e.includes('ignored-mid-para'),
+    ),
+    false,
+  )
 })
 
 test('strict links emit bounded link-exceeds-scanner-limit diagnostics for over-limit labels, destinations, balanced/titled variants, and titles while ignoring fragment-only typos (Sol R5/R6 A2/A3, Opus A-N1/A-N2)', (t) => {
@@ -655,10 +702,12 @@ kg:
 [ok](${overDest})
 [bt](${overBalancedTitled} "T")
 [b9k](${overBalanced9k})
-[ot](./missing.md "${overTitle} [inside](./ignored-in-overlimit-title.md)")
+[ot](./missing.md "${overTitle} [[overlimit]] [inside](./ignored-in-overlimit-title.md) [hidden-ref]")
 [spaced]( ./missing-spaced.md )
 
 [unclosed-title](./m.md "draft ${'x'.repeat(1100)})
+
+[unclosed-hash-title](./m.md#sec "draft ${'x'.repeat(200)})
 
 [unclosed-balanced](./(${'d'.repeat(5000)}).md
 
@@ -666,6 +715,8 @@ kg:
 
 ${'p'.repeat(4200)}
 Trailing prose (ok).
+
+[hidden-ref]: ./ignored-ref-in-overlimit-title.md
 `,
   )
   const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
@@ -675,7 +726,10 @@ Trailing prose (ok).
   assert.equal(limitErrors.length, 5, `expected 5 link-exceeds-scanner-limit errors, got:\n${errors.join('\n')}`)
   assert.equal(unresolvedErrors.length, 1, `expected 1 unresolved error for leading-space link (and none leaked from over-limit title), got:\n${errors.join('\n')}`)
   assert.ok(unresolvedErrors[0].includes('missing-spaced.md'))
-  assert.equal(errors.some((e) => e.includes('ignored-in-overlimit-title.md')), false)
+  assert.equal(
+    errors.some((e) => e.includes('ignored-in-overlimit-title.md') || e.includes('ignored-ref-in-overlimit-title.md')),
+    false,
+  )
 })
 
 test('scanMarkdownLinks stays fast and stack-safe across plain prose, dense single-paragraph 1MB code spans, adversarial shapes, and 200k links', () => {
@@ -772,6 +826,7 @@ Embed missing asset: ![](./missing-inline.png) and ![][missing-img].
 
 [^1]: See the appendix for details.
 [Speaker]: I think this works without being a link.
+
 [x]: ./not-a-task-link.md
 [valid-img]: ./diagram.png "Valid diagram"
 [missing-img]: ./missing-ref.png

@@ -822,11 +822,17 @@ function rangeOverlaps(sortedRanges, start, end) {
   return false
 }
 
-// Backward scan from `close - 1` down to `minOpen` for the opening `[` of a
-// Markdown link label. Allows single soft line breaks (LF or CRLF) within the
-// label (matching CommonMark and pre-existing multiline links), skips over any
-// already-matched inline image embeds (`![alt](img)`) inside the label text,
-// and stops on `]` or any blank line (`\n[ \t\r]*\n`).
+function isEscapedAt(text, pos) {
+  let backslashes = 0
+  for (let i = pos - 1; i >= 0 && text[i] === '\\'; i -= 1) backslashes += 1
+  return (backslashes & 1) === 1
+}
+
+// Backward scan from `close - 1` down to `minOpen` for the unescaped opening `[`
+// of a Markdown link label. Allows single soft line breaks (LF or CRLF) within
+// the label (matching CommonMark and pre-existing multiline links), skips over
+// already-matched inline image embeds (`![alt](img)`) and backslash-escaped
+// brackets (`\[`, `\]`), and stops on unescaped `]` or any blank line (`\n[ \t\r]*\n`).
 function findLinkLabelOpen(text, close, minOpen, embedSpans = null) {
   let eIdx = -1
   if (embedSpans && embedSpans.length > 0 && embedSpans[embedSpans.length - 1][1] > minOpen) {
@@ -854,8 +860,8 @@ function findLinkLabelOpen(text, close, minOpen, embedSpans = null) {
       continue
     }
     const ch = text[i]
-    if (ch === ']') return -1
-    if (ch === '[') return i
+    if (ch === ']' && !isEscapedAt(text, i)) return -1
+    if (ch === '[' && !isEscapedAt(text, i)) return i
     if (ch === '\n') {
       if (sawNewline && !nonSpaceSinceNewline) return -1
       sawNewline = true
@@ -867,10 +873,35 @@ function findLinkLabelOpen(text, close, minOpen, embedSpans = null) {
   return -1
 }
 
-function splitHrefAndFragment(rawHref) {
-  const hashIdx = rawHref.indexOf('#')
-  if (hashIdx === -1) return { href: rawHref, fragment: '' }
-  return { href: rawHref.slice(0, hashIdx), fragment: rawHref.slice(hashIdx) }
+// Decode CommonMark backslash-escaped ASCII punctuation before splitting path
+// and fragment, while returning `rawHrefLength` (written UTF-16 code units
+// before the fragment separator) so `targetRange` stays anchored to source text.
+function decodeAndSplitDest(rawTarget) {
+  let decodedHref = ''
+  for (let i = 0; i < rawTarget.length; i += 1) {
+    const ch = rawTarget[i]
+    if (ch === '\\' && i + 1 < rawTarget.length && isAsciiPunctuation(rawTarget.charCodeAt(i + 1))) {
+      const escaped = rawTarget[i + 1]
+      if (escaped === '#') {
+        return {
+          href: decodedHref,
+          fragment: `#${unescapeMarkdownDest(rawTarget.slice(i + 2))}`,
+          rawHrefLength: i,
+        }
+      }
+      decodedHref += escaped
+      i += 1
+    } else if (ch === '#') {
+      return {
+        href: decodedHref,
+        fragment: `#${unescapeMarkdownDest(rawTarget.slice(i + 1))}`,
+        rawHrefLength: i,
+      }
+    } else {
+      decodedHref += ch
+    }
+  }
+  return { href: decodedHref, fragment: '', rawHrefLength: rawTarget.length }
 }
 
 // Validate optional CommonMark link title after a reference destination (`"..."`,
@@ -902,10 +933,10 @@ function hasOnlyOptionalTitleToLineEnd(line, from) {
 
 // Parse optional inline Markdown link whitespace + CommonMark title (`"..."`,
 // `'...'`, or `(...)`) starting at `from` and ending at the link's closing `)`.
-// Returns `{ closeParen, titleOverLimit, endHint }`. Only flags `titleOverLimit`
-// when a matching closing quote/paren followed by optional whitespace and `)`
-// actually closes the link; because each title delimiter is preceded by
-// whitespace (never `\`), scans for the same delimiter are strictly disjoint.
+// Returns `{ closeParen, titleOverLimit, sawTitleOpener }`. Only flags
+// `titleOverLimit` when a matching closing quote/paren followed by optional
+// whitespace and `)` actually closes the link; because each title delimiter is
+// preceded by whitespace (never `\`), scans for the same delimiter are strictly disjoint.
 function findInlineCloseAfterDest(text, from) {
   let i = from
   let sawNewline = false
@@ -915,7 +946,7 @@ function findInlineCloseAfterDest(text, from) {
     if (ch === ' ' || ch === '\t' || ch === '\r') {
       i += 1
     } else if (ch === '\n') {
-      if (sawNewline && !nonSpaceSinceNewline) return { closeParen: -1, titleOverLimit: false, endHint: i }
+      if (sawNewline && !nonSpaceSinceNewline) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
       sawNewline = true
       nonSpaceSinceNewline = false
       i += 1
@@ -923,13 +954,13 @@ function findInlineCloseAfterDest(text, from) {
       break
     }
   }
-  if (i >= text.length) return { closeParen: -1, titleOverLimit: false, endHint: i }
-  if (text[i] === ')') return { closeParen: i, titleOverLimit: false, endHint: i + 1 }
+  if (i >= text.length) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
+  if (text[i] === ')') return { closeParen: i, titleOverLimit: false, sawTitleOpener: false }
   // A title requires at least one separating whitespace character after the destination.
-  if (i === from) return { closeParen: -1, titleOverLimit: false, endHint: i }
+  if (i === from) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
   const open = text[i]
   const close = open === '"' ? '"' : open === "'" ? "'" : open === '(' ? ')' : null
-  if (!close) return { closeParen: -1, titleOverLimit: false, endHint: i }
+  if (!close) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
   i += 1
   const titleBodyStart = i
   let tSawNewline = false
@@ -941,7 +972,7 @@ function findInlineCloseAfterDest(text, from) {
       i += 2
       continue
     }
-    if (open === '(' && ch === '(') return { closeParen: -1, titleOverLimit: false, endHint: i }
+    if (open === '(' && ch === '(') return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
     if (ch === close) {
       const titleLen = i - titleBodyStart
       i += 1
@@ -952,7 +983,7 @@ function findInlineCloseAfterDest(text, from) {
         if (ach === ' ' || ach === '\t' || ach === '\r') {
           i += 1
         } else if (ach === '\n') {
-          if (aSawNewline && !aNonSpace) return { closeParen: -1, titleOverLimit: false, endHint: i }
+          if (aSawNewline && !aNonSpace) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
           aSawNewline = true
           aNonSpace = false
           i += 1
@@ -961,11 +992,11 @@ function findInlineCloseAfterDest(text, from) {
         }
       }
       return i < text.length && text[i] === ')'
-        ? { closeParen: i, titleOverLimit: titleLen > MAX_LINK_TITLE_LEN, endHint: i + 1 }
-        : { closeParen: -1, titleOverLimit: false, endHint: i }
+        ? { closeParen: i, titleOverLimit: titleLen > MAX_LINK_TITLE_LEN, sawTitleOpener: true }
+        : { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
     }
     if (ch === '\n') {
-      if (tSawNewline && !tNonSpace) return { closeParen: -1, titleOverLimit: false, endHint: i }
+      if (tSawNewline && !tNonSpace) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
       tSawNewline = true
       tNonSpace = false
     } else if (ch !== '\r' && ch !== ' ' && ch !== '\t') {
@@ -973,7 +1004,7 @@ function findInlineCloseAfterDest(text, from) {
     }
     i += 1
   }
-  return { closeParen: -1, titleOverLimit: false, endHint: i }
+  return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
 }
 
 function isAsciiPunctuation(code) {
@@ -1004,15 +1035,21 @@ function recordLimitViolation(limitViolations, range, detail) {
   limitViolations.push({ range, detail })
 }
 
+const ATX_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/
+const THEMATIC_BREAK_RE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/
+
 // Bounded line-by-line CommonMark link reference definition parser.
-// Rejects footnotes (`[^id]: ...`), labels > 999 UTF-16 code units, destinations
-// > 4,096 UTF-16 code units (recording bounded strict-mode diagnostics), unescaped
-// inner brackets, and prose/dialogue lines (`[Speaker]: I think...`) with non-title
-// trailing text.
+// Enforces CommonMark's rule that link reference definitions cannot interrupt
+// an open paragraph (only starting at document start, after skipped blocks,
+// blank lines, ATX headings, thematic breaks, or immediately preceding valid
+// definitions). Rejects footnotes (`[^id]: ...`), labels > 999 UTF-16 code units,
+// destinations > 4,096 UTF-16 code units (recording bounded strict-mode diagnostics),
+// unescaped inner brackets, and prose/dialogue lines (`[Speaker]: I think...`).
 function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
   const refDefs = new Map()
   const defRanges = []
   let offset = 0
+  let canStartDef = true
   while (offset < text.length) {
     const lineStart = offset
     const eol = text.indexOf('\n', lineStart)
@@ -1020,14 +1057,36 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
     const rawLineEnd = eol === -1 ? text.length : (text[eol - 1] === '\r' ? eol - 1 : eol)
     offset = nextOffset
 
+    if (beginsInside(skipped, lineStart)) {
+      canStartDef = true
+      continue
+    }
     let p = lineStart
     let indent = 0
     while (p < rawLineEnd && text[p] === ' ' && indent < 3) {
       p += 1
       indent += 1
     }
-    if (p >= rawLineEnd || text[p] !== '[') continue
-    if (beginsInside(skipped, lineStart)) continue
+    let nonWs = p
+    while (nonWs < rawLineEnd && (text[nonWs] === ' ' || text[nonWs] === '\t')) nonWs += 1
+    if (nonWs >= rawLineEnd) {
+      canStartDef = true
+      continue
+    }
+    // 4+ spaces or leading tab: indented code when not in a paragraph (leaves `canStartDef`
+    // true) or indented paragraph continuation when inside one (leaves `canStartDef` false).
+    if (text[p] === ' ' || text[p] === '\t') continue
+    if (text[p] === '#' || text[p] === '*' || text[p] === '-' || text[p] === '_') {
+      const lineSlice = text.slice(lineStart, rawLineEnd)
+      if (ATX_HEADING_RE.test(lineSlice) || THEMATIC_BREAK_RE.test(lineSlice)) {
+        canStartDef = true
+        continue
+      }
+    }
+    if (!canStartDef || text[p] !== '[') {
+      canStartDef = false
+      continue
+    }
     const defStart = p
     const labelStart = p + 1
     let closeBracket = -1
@@ -1047,10 +1106,16 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
         break
       }
     }
-    if (badLabel || closeBracket === -1 || closeBracket + 1 >= rawLineEnd || text[closeBracket + 1] !== ':') continue
+    if (badLabel || closeBracket === -1 || closeBracket + 1 >= rawLineEnd || text[closeBracket + 1] !== ':') {
+      canStartDef = false
+      continue
+    }
     const labelLen = closeBracket - labelStart
     const rawLabel = labelLen <= MAX_LINK_LABEL_LEN ? text.slice(labelStart, closeBracket) : ''
-    if (labelLen <= MAX_LINK_LABEL_LEN && (!rawLabel.trim() || rawLabel.trimStart().startsWith('^'))) continue
+    if (labelLen <= MAX_LINK_LABEL_LEN && (!rawLabel.trim() || rawLabel.trimStart().startsWith('^'))) {
+      canStartDef = false
+      continue
+    }
 
     let destCursor = closeBracket + 2
     let destLineEnd = rawLineEnd
@@ -1072,7 +1137,10 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
         consumedNextOffset = nextEol === -1 ? text.length : nextEol + 1
       }
     }
-    if (destCursor >= destLineEnd) continue
+    if (destCursor >= destLineEnd) {
+      canStartDef = false
+      continue
+    }
 
     let rawTarget = ''
     let targetStart = destCursor
@@ -1099,9 +1167,15 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
           break
         }
       }
-      if (nestedOpen || closeAngle === -1) continue
+      if (nestedOpen || closeAngle === -1) {
+        canStartDef = false
+        continue
+      }
       const destLen = closeAngle - (destCursor + 1)
-      if (destLen === 0) continue
+      if (destLen === 0) {
+        canStartDef = false
+        continue
+      }
       if (destLen > MAX_LINK_DEST_LEN) {
         destOverLimit = true
       } else {
@@ -1121,8 +1195,14 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
         if (ch === ' ' || ch === '\t' || code < 0x20 || ch === '<' || ch === '>') break
         end += 1
       }
-      if (end === destCursor) continue
-      if (end < destLineEnd && text[end] !== ' ' && text[end] !== '\t') continue
+      if (end === destCursor) {
+        canStartDef = false
+        continue
+      }
+      if (end < destLineEnd && text[end] !== ' ' && text[end] !== '\t') {
+        canStartDef = false
+        continue
+      }
       if (end - destCursor > MAX_LINK_DEST_LEN) {
         destOverLimit = true
       } else {
@@ -1133,11 +1213,17 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
     }
 
     const destLineSlice = text.slice(afterDest, destLineEnd)
-    if (!hasOnlyOptionalTitleToLineEnd(destLineSlice, 0)) continue
+    if (!hasOnlyOptionalTitleToLineEnd(destLineSlice, 0)) {
+      canStartDef = false
+      continue
+    }
     offset = consumedNextOffset
 
     if (labelLen > MAX_LINK_LABEL_LEN) {
-      if (text[labelStart] !== '^') {
+      if (text[labelStart] === '^') {
+        canStartDef = false
+      } else {
+        canStartDef = true
         recordLimitViolation(
           limitViolations,
           { start: defStart, end: defEnd },
@@ -1147,6 +1233,7 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
       continue
     }
     if (destOverLimit) {
+      canStartDef = true
       recordLimitViolation(
         limitViolations,
         { start: defStart, end: defEnd },
@@ -1155,18 +1242,17 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
       continue
     }
 
+    canStartDef = true
     defRanges.push([defStart, defEnd])
     const key = normalizeRefLabel(rawLabel)
     if (!key || refDefs.has(key)) continue
-    const { href: rawHref, fragment: rawFragment } = splitHrefAndFragment(rawTarget)
-    if (!rawHref) continue
-    const href = unescapeMarkdownDest(rawHref)
-    const fragment = rawFragment ? unescapeMarkdownDest(rawFragment) : ''
+    const { href, fragment, rawHrefLength } = decodeAndSplitDest(rawTarget)
+    if (!href) continue
     refDefs.set(key, {
       href,
       fragment,
       defRange: { start: defStart, end: defEnd },
-      targetRange: { start: targetStart, end: targetStart + rawHref.length },
+      targetRange: { start: targetStart, end: targetStart + rawHrefLength },
     })
   }
   return { refDefs, defRanges }
@@ -1215,11 +1301,11 @@ function confirmOverLimitBalancedDest(text, from, initialParenDepth) {
 // MAX_LINK_LABEL_LEN (999), MAX_LINK_DEST_LEN (4096), and MAX_LINK_TITLE_LEN
 // (1024) UTF-16 code units; closed non-fragment links exceeding any bound emit
 // `link-exceeds-scanner-limit`.
-function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overlaps, limitViolations) {
+function scanInlineMarkdownLinks(text, skipped, beginsInside, limitViolations) {
   const inlineLinks = []
-  const inlineRanges = []
   const nonEmbedInlineRanges = []
   const inlineEmbedSpans = []
+  const suppressedInlineRanges = []
   let cursor = 0
   let floor = 0
   let nextCloseParen = text.indexOf(')')
@@ -1266,6 +1352,8 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
     const mid = text.indexOf('](', cursor)
     if (mid === -1) break
     cursor = mid + 2
+    // Backslash-escaped `\]` does not close a link label and must not advance `floor`.
+    if (isEscapedAt(text, mid)) continue
 
     // CommonMark allows horizontal spaces/tabs (and at most one soft line break)
     // immediately after `(` before the destination.
@@ -1300,7 +1388,7 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
     const open = findLinkLabelOpen(text, mid, floor, inlineEmbedSpans)
     floor = mid + 1
     if (open === -1) continue
-    const embed = open > 0 && text[open - 1] === '!'
+    const embed = open > 0 && text[open - 1] === '!' && !isEscapedAt(text, open - 1)
     const labelLength = mid - open - 1
     if (labelLength === 0 && !embed) continue
     const labelOverLimit = labelLength > MAX_LINK_LABEL_LEN
@@ -1434,14 +1522,17 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
           nextHash = text.indexOf('#', destStart)
         }
         const hashBeforeWs = nextHash !== -1 && nextHash < ws
-        const afterDest = ws > destStart ? findInlineCloseAfterDest(text, ws) : { closeParen: -1, titleOverLimit: false, endHint: ws }
+        const afterDest =
+          ws > destStart
+            ? findInlineCloseAfterDest(text, ws)
+            : { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
         if (afterDest.closeParen !== -1) {
           targetStart = destStart
           targetEnd = ws
           closeParen = afterDest.closeParen
           titleOverLimit = afterDest.titleOverLimit
           destOverLimit = ws - destStart > MAX_LINK_DEST_LEN
-        } else if (hashBeforeWs) {
+        } else if (hashBeforeWs && !afterDest.sawTitleOpener) {
           const blank = findNextBlankLine(destStart)
           if (blank !== -1 && blank < nextCloseParen) continue
           targetStart = destStart
@@ -1462,10 +1553,16 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
     }
 
     const end = closeParen + 1
-    if (beginsInside(skipped, open) || overlaps(wikiRanges, open, end)) continue
+    if (beginsInside(skipped, open)) continue
     if (labelOverLimit || destOverLimit || titleOverLimit) {
-      // Skip fragment-only constructs (`[a](#...)`), which have empty href and are never emitted as links.
-      if (text[targetStart] === '#') continue
+      // Skip fragment-only constructs (`[a](#...)` / `[a](\#...)`), which have empty href.
+      if (text[targetStart] === '#' || (text[targetStart] === '\\' && text[targetStart + 1] === '#')) {
+        suppressedInlineRanges.push([open, end])
+        cursor = end
+        floor = end
+        continue
+      }
+      suppressedInlineRanges.push([open, end])
       recordLimitViolation(
         limitViolations,
         { start: open, end },
@@ -1481,11 +1578,13 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
     }
 
     const writtenTarget = text.slice(targetStart, targetEnd)
-    const { href: rawHref, fragment: rawFragment } = splitHrefAndFragment(writtenTarget)
-    if (!rawHref) continue
-    const href = unescapeMarkdownDest(rawHref)
-    const fragment = rawFragment ? unescapeMarkdownDest(rawFragment) : ''
-    inlineRanges.push([open, end])
+    const { href, fragment, rawHrefLength } = decodeAndSplitDest(writtenTarget)
+    if (!href) {
+      suppressedInlineRanges.push([open, end])
+      cursor = end
+      floor = end
+      continue
+    }
     if (embed) {
       const embedStart = open - 1
       while (inlineEmbedSpans.length > 0 && inlineEmbedSpans[inlineEmbedSpans.length - 1][0] >= embedStart) {
@@ -1504,11 +1603,11 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
       href,
       fragment,
       range: { start: open, end },
-      targetRange: { start: targetStart, end: targetStart + rawHref.length },
+      targetRange: { start: targetStart, end: targetStart + rawHrefLength },
     })
     cursor = end
   }
-  return { inlineLinks, inlineRanges, nonEmbedInlineRanges, inlineEmbedSpans }
+  return { inlineLinks, nonEmbedInlineRanges, inlineEmbedSpans, suppressedInlineRanges }
 }
 
 // Bounded forward scanner for reference-style Markdown link uses (`[text][ref]`,
@@ -1546,6 +1645,7 @@ function scanReferenceMarkdownLinks(text, skipped, consumed, embedSpans, refDefs
     const close = text.indexOf(']', cursor)
     if (close === -1) break
     cursor = close + 1
+    if (isEscapedAt(text, close)) continue
     // Skip `]` inside an already-matched inline image embed without advancing `prevClose`
     // so an enclosing `[![alt](img)][ref]` can locate its outer opening `[`.
     if (beginsInside(embedSpans, close)) continue
@@ -1555,7 +1655,7 @@ function scanReferenceMarkdownLinks(text, skipped, consumed, embedSpans, refDefs
     prevClose = close
     if (open === -1) continue
 
-    const embed = open > 0 && text[open - 1] === '!'
+    const embed = open > 0 && text[open - 1] === '!' && !isEscapedAt(text, open - 1)
     const label1 = text.slice(open + 1, close)
 
     // Full (`[text][ref]`, `![][ref]`) or collapsed (`[ref][]`) reference link.
@@ -1564,6 +1664,10 @@ function scanReferenceMarkdownLinks(text, skipped, consumed, embedSpans, refDefs
       let close2 = -1
       for (let i = close + 2; i < maxSecond; i += 1) {
         const ch = text[i]
+        if (ch === '\\' && i + 1 < maxSecond) {
+          i += 1
+          continue
+        }
         if (ch === '[' || ch === '\n' || ch === '\r') break
         if (ch === ']') {
           close2 = i
@@ -1793,14 +1897,32 @@ function scanMarkdownLinksDetailed(raw) {
   const limitViolations = []
   const { refDefs, defRanges } = parseRefDefinitions(text, skipped, rangeContains, limitViolations)
 
+  // Recognize inline Markdown links (and closed over-limit / fragment-only inline links)
+  // before scanning wikilinks so `[[target]]` inside a recognized Markdown title or
+  // destination never suppresses the enclosing link or its strict-mode diagnostics.
+  const { inlineLinks, nonEmbedInlineRanges, inlineEmbedSpans, suppressedInlineRanges } = scanInlineMarkdownLinks(
+    text,
+    skipped,
+    rangeContains,
+    limitViolations,
+  )
+  for (const link of inlineLinks) found.push(link)
+
+  const inlineAndDefInput = []
+  for (const r of nonEmbedInlineRanges) inlineAndDefInput.push(r)
+  for (const r of inlineEmbedSpans) inlineAndDefInput.push(r)
+  for (const r of suppressedInlineRanges) inlineAndDefInput.push(r)
+  for (const r of defRanges) inlineAndDefInput.push(r)
+  const inlineAndDefRanges = mergeSortedRanges(inlineAndDefInput)
+
   for (const m of text.matchAll(WIKILINK_RE)) {
     const start = m.index
     const end = start + m[0].length
-    if (rangeContains(skipped, start)) continue
+    if (rangeContains(skipped, start) || rangeOverlaps(inlineAndDefRanges, start, end)) continue
     wikiRanges.push([start, end])
     found.push({
       syntax: 'wikilink',
-      embed: text[start - 1] === '!',
+      embed: text[start - 1] === '!' && !isEscapedAt(text, start - 1),
       href: m[1].trim(),
       fragment: m[2] ?? '',
       range: { start, end },
@@ -1808,21 +1930,11 @@ function scanMarkdownLinksDetailed(raw) {
     })
   }
 
-  const sortedWikiRanges = mergeSortedRanges(wikiRanges)
-  const { inlineLinks, nonEmbedInlineRanges, inlineEmbedSpans } = scanInlineMarkdownLinks(
-    text,
-    skipped,
-    sortedWikiRanges,
-    rangeContains,
-    rangeOverlaps,
-    limitViolations,
-  )
-  for (const link of inlineLinks) found.push(link)
-
   if (refDefs.size > 0) {
     const consumedInput = []
     for (const r of wikiRanges) consumedInput.push(r)
     for (const r of nonEmbedInlineRanges) consumedInput.push(r)
+    for (const r of suppressedInlineRanges) consumedInput.push(r)
     for (const r of defRanges) consumedInput.push(r)
     const consumed = mergeSortedRanges(consumedInput)
     const mergedEmbedSpans = mergeSortedRanges(inlineEmbedSpans)
