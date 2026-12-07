@@ -14,3 +14,13 @@ export function extractSourceDigest(source) {
       : source?.digest;
   return normalizeSha256Digest(candidate);
 }
+
+// Shared planner + pre-flight estimator deduplication identity: keys by normalized
+// SHA-256 digest plus processor id when present so processor-distinct runs of the
+// same source bytes remain distinct in both planning and budget estimation.
+export function extractSourceDeduplicationKey(source) {
+  const digest = extractSourceDigest(source);
+  if (!digest) return null;
+  const processorId = typeof source?.processor?.id === 'string' && source.processor.id ? source.processor.id : '';
+  return processorId ? `${digest}\u0000${processorId}` : digest;
+}

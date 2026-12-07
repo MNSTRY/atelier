@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {extractSourceDigest} from '../../digest.mjs';
+import {extractSourceDeduplicationKey} from '../../digest.mjs';
 
 // These are adapter limits, not a new knowledge, consent or decision canonical.
 export const LIMITS = Object.freeze({questionsPerRequest: 8, judgments: 128,
@@ -190,18 +190,18 @@ export function estimateJevTriageBudget(
     Number.isFinite(estimatedAmbiguityRate) && estimatedAmbiguityRate >= 0 && estimatedAmbiguityRate <= 1,
     'ambiguity-rate-range-required',
   );
-  const seenDigests = new Set();
+  const seenKeys = new Set();
   let uniqueSources = 0;
   let duplicateSourcesSkipped = 0;
   let estimatedInputTokens = 0;
   for (const source of sources) {
-    const digest = extractSourceDigest(source);
-    if (digest) {
-      if (seenDigests.has(digest)) {
+    const dedupKey = extractSourceDeduplicationKey(source);
+    if (dedupKey) {
+      if (seenKeys.has(dedupKey)) {
         duplicateSourcesSkipped += 1;
         continue;
       }
-      seenDigests.add(digest);
+      seenKeys.add(dedupKey);
     }
     uniqueSources += 1;
     const rawBytes = source?.inputBytes ?? source?.bytes;

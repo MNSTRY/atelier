@@ -32,14 +32,57 @@ test('createPortableUriResolver round-trips paths across POSIX, Windows drive, a
   assert.equal(vaultUri, 'vault://logs/2026/inspection.md')
   assert.equal(mac.fromPortableUri(vaultUri), '/Volumes/Fixture/Equipment Vault/logs/2026/inspection.md')
 
-  // Windows UNC path matches case-insensitively across both backslash and forward-slash UNC spellings and preserves UNC prefix
+  // Windows UNC path matches case-insensitively across backslash, forward-slash, and mixed-slash UNC spellings
   const uncUri = win.toPortableUri('\\\\fileserver\\toolshare\\archive\\log.md')
   assert.equal(uncUri, 'share://archive/log.md')
   assert.equal(win.fromPortableUri(uncUri), '\\\\FileServer\\ToolShare\\archive\\log.md')
   assert.equal(win.toPortableUri('//FileServer/ToolShare/archive/log.md'), 'share://archive/log.md')
   assert.equal(win.toPortableUri('//fileserver/toolshare/archive/log.md'), 'share://archive/log.md')
+  assert.equal(win.toPortableUri('\\\\FileServer/ToolShare\\archive\\log.md'), 'share://archive/log.md')
+  assert.equal(win.toPortableUri('//FileServer\\ToolShare\\archive\\log.md'), 'share://archive/log.md')
+  assert.equal(win.toPortableUri('//FileServer/ToolShare\\archive\\log.md'), 'share://archive/log.md')
   assert.throws(() => win.toPortableUri('//FileServer/ToolShare/archive/CON.md'), /Windows-invalid/)
+  assert.throws(() => win.toPortableUri('\\\\FileServer/ToolShare\\archive\\AUX.md'), /Windows-invalid/)
+  assert.throws(() => win.toPortableUri('//FileServer\\ToolShare\\archive\\NUL.md'), /Windows-invalid/)
   assert.equal(mac.toPortableUri('//FileServer/ToolShare/archive/log.md'), null)
+
+  // Mixed POSIX `//mnt/...` mount + unrelated Windows UNC mount preserves POSIX mapping and filename rules (Sol R18 #7 / Opus R18-6)
+  const mixedMounts = createPortableUriResolver({
+    books: '//mnt/books',
+    share: '\\\\FileServer\\ToolShare',
+  })
+  assert.equal(mixedMounts.toPortableUri('//mnt/books/a.md'), 'books://a.md')
+  assert.equal(mixedMounts.toPortableUri('//mnt/books/AUX.md'), 'books://AUX.md')
+  assert.equal(mixedMounts.fromPortableUri('books://AUX.md'), '//mnt/books/AUX.md')
+  assert.equal(mixedMounts.toPortableUri('//FileServer/ToolShare/archive/log.md'), 'share://archive/log.md')
+  assert.throws(() => mixedMounts.toPortableUri('//FileServer/ToolShare/archive/CON.md'), /Windows-invalid/)
+  assert.throws(() => mixedMounts.toPortableUri('//mnt/books/part\\one.md'), /backslashes/)
+  const mixedUncRoots = createPortableUriResolver({
+    s1: '\\\\FileServer/ToolShare',
+    s2: '//OtherServer\\DataShare',
+  })
+  assert.equal(mixedUncRoots.toPortableUri('\\\\fileserver\\toolshare\\a.md'), 's1://a.md')
+  assert.equal(mixedUncRoots.fromPortableUri('s1://a.md'), '\\\\FileServer\\ToolShare\\a.md')
+  assert.equal(mixedUncRoots.toPortableUri('//otherserver/datashare/b.md'), 's2://b.md')
+  assert.equal(mixedUncRoots.fromPortableUri('s2://b.md'), '\\\\OtherServer\\DataShare\\b.md')
+
+  // Sol R19 #8: refuse overlapping POSIX `//...` and Windows UNC mounts so forward-slash round-trips cannot fail closed
+  assert.throws(
+    () => createPortableUriResolver({ a: '\\\\host\\share', z: '//host/share' }),
+    /ambiguous overlapping POSIX and Windows UNC mounts/,
+  )
+  assert.throws(
+    () => createPortableUriResolver({ z: '//host/share', a: '\\\\HOST\\Share\\sub' }),
+    /ambiguous overlapping POSIX and Windows UNC mounts/,
+  )
+  assert.throws(
+    () => createPortableUriResolver({ a: '\\\\host\\share', z: '//host/share/sub' }),
+    /ambiguous overlapping POSIX and Windows UNC mounts/,
+  )
+  // Pure forward-slash `//...` mounts remain POSIX; backslash UNC paths do not match them (Opus R19 Nit #2)
+  const posixDoubleSlashOnly = createPortableUriResolver({ share: '//FileServer/ToolShare' })
+  assert.equal(posixDoubleSlashOnly.toPortableUri('//FileServer/ToolShare/a.md'), 'share://a.md')
+  assert.equal(posixDoubleSlashOnly.toPortableUri('\\\\FileServer\\ToolShare\\a.md'), null)
 
   // Outside any mount returns null
   assert.equal(mac.toPortableUri('/tmp/unmounted/file.md'), null)

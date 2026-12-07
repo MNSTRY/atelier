@@ -194,4 +194,19 @@ test('estimateJevTriageBudget computes deduplicated token cost and projected hum
   assert.equal(estimate.estimatedInputUsd, 0.000084)
   assert.equal(estimate.estimatedHumanReviewItems, 1)
   assert.match(estimate.estimateNotice, /Offline pre-flight estimate/)
+
+  // Sol R19 #9: estimator shares digest + processor.id identity with deduplicateSourcesByDigest
+  const processorDistinct = estimateJevTriageBudget(
+    [
+      { id: 'p1', sourceDigest: DIGEST_A, inputBytes: 4000, processor: { id: 'utf8-lines', version: '1.0.0' } },
+      { id: 'p2', sourceDigest: DIGEST_A, inputBytes: 4000, processor: { id: 'csv-cells', version: '1.0.0' } },
+      { id: 'p3', sourceDigest: DIGEST_A, inputBytes: 4000, processor: { id: 'utf8-lines', version: '1.0.0' } },
+    ],
+    { estimatedAmbiguityRate: 1 },
+  )
+  assert.equal(processorDistinct.totalSources, 3)
+  assert.equal(processorDistinct.uniqueSources, 2)
+  assert.equal(processorDistinct.duplicateSourcesSkipped, 1)
+  assert.equal(processorDistinct.estimatedInputTokens, 2000)
+  assert.equal(processorDistinct.estimatedHumanReviewItems, 2)
 })

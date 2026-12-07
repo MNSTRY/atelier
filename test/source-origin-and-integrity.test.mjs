@@ -502,8 +502,8 @@ See [ok target][ok-ref].
   })
 })
 
-test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments while rejecting blank-line splits', () => {
-  const lf = scanMarkdownLinks('See [wrapped\nlabel](./a.md) and [heading](./b.md#My Heading).\n')
+test('scanMarkdownLinks handles multiline LF/CRLF labels and angle-bracketed spaced fragments while rejecting blank-line splits and unangled spaces', () => {
+  const lf = scanMarkdownLinks('See [wrapped\nlabel](./a.md) and [heading](<./b.md#My Heading>) and invalid [bad](./b.md#My Heading).\n')
   assert.deepEqual(
     lf.map((item) => ({ href: item.href, fragment: item.fragment })),
     [
@@ -2393,4 +2393,486 @@ ref]
   assert.equal(scanMarkdownLinks(`${'[a](./ok.md "`") '.repeat(50000)}\`\n`).length, 50000)
   assert.deepEqual(scanMarkdownLinks(`- > [a\n${'    <custom/>\n'.repeat(50000)}`), [])
   assert.ok(performance.now() - t0 < 2000, 'chained inline-title backticks and lazy type-7 checks must stay linear')
+})
+
+test('strict links enforce O(N) lazy type-7 containment, HTML/autolink/empty-link backtick precedence, O(1) GFM checkboxes, quoted/CRLF-999 refs, partial-match ownership, balanced brackets, and shortcut/whitespace-label rules (Sol R18 1..9, Opus R18-1..6)', (t) => {
+  const sample = makeSampleProject(t)
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/ok-target.md'),
+    `---
+title: OK Target
+summary: Valid target for Round 19 controls.
+kg:
+  id: sample-workspace:ok-target-r19
+  type: guide
+  status: active
+  audience: private
+---
+
+# OK Target
+`,
+  )
+  const label499a = 'a'.repeat(499)
+  const label499b = 'b'.repeat(499)
+  const label500a = 'a'.repeat(500)
+  const body = `---
+title: Round 19 scanner semantics and backtick/container parity
+summary: Verifies Sol R18 1..9 and Opus R18-1..5 across LF, CRLF, and standalone CR.
+kg:
+  id: sample-workspace:r19-phase1
+  type: guide
+  status: active
+  audience: private
+---
+
+> [a2a]: ./ok-target.md
+<custom/>
+[z2a](./missing-r18-2a-root.md)
+
+> [a2b]: ./ok-target.md
+<custom/>
+- [z2b](./missing-r18-2b-list.md)
+
+> > [a2c]: ./ok-target.md
+> <custom/>
+> [z2c](./missing-r18-2c-qq.md)
+
+- > [a2d]: ./ok-target.md
+  <custom/>
+[z2d](./missing-r18-2d-lq-root.md)
+
+- > [a2e]: ./ok-target.md
+  <custom/>
+  [z2e](./missing-r18-2e-lq-list.md)
+
+[ok](./ok-target.md "a") [e](<> "\`") [after-empty-dest](./missing-r18-bt-empty-dest.md) \`
+
+[ok](./ok-target.md "a") [](./ok-target.md "\`") [after-empty-label](./missing-r18-bt-empty-label.md) \`
+
+[](./missing-r18-empty-label.md)
+
+<a title="\`"> [after-html-attr](./missing-r18-bt-html-hide.md) \`
+
+\` [in-code-html](./ignored-r18-bt-html-inv.md) <a title="\`">
+
+<https://example.com/\`foo> [after-uri-auto](./missing-r18-bt-uri-hide.md) \`
+
+\` [in-code-uri](./ignored-r18-bt-uri-inv.md) <https://example.com/\`foo>
+
+<foo\`bar@example.com> [after-email-auto](./missing-r18-bt-email-hide.md) \`
+
+x <!-- \` --> [after-comment](./missing-r18-bt-comment.md) \`
+
+![cap][${label499a}
+${label499b}]
+
+[${label499a} ${label499b}]: ./missing-r18-999-img.png
+
+![cap][${label500a}
+${label499b}]
+
+[${label500a} ${label499b}]: ./ignored-r18-1000-img.png
+
+> [c][q-ml
+> full]
+
+> [q-ml
+> short]
+
+> ![c][q-ml
+> img]
+
+> > [c][q-ml
+> > nested]
+
+[q-ml full]: ./missing-r18-q-full.md
+[q-ml short]: ./missing-r18-q-short.md
+[q-ml img]: ./missing-r18-q-img.png
+[q-ml nested]: ./missing-r18-q-nested.md
+
+> 12345. [c6]: <>
+>     [r6]: ./missing-r18-partial-own.md
+[r6]: ./missing-r18-partial-own.md
+
+[u6][r6]
+
+[sc8a](note text) and [sc8b](<x y> z) and [sc8c]() and [sc8d](<>)
+
+[sc8a]: ./missing-r18-sc-bad-inline1.md
+[sc8b]: ./missing-r18-sc-bad-inline2.md
+[sc8c]: ./ignored-r18-sc-empty-paren.md
+[sc8d]: ./ignored-r18-sc-empty-angle.md
+
+[ws5][
+] and [ws5][ ]
+
+[ws5]: ./ignored-r18-ws-collapsed.md
+
+[link [literal]](./missing-r18-bal-inline.md) and [link [a [b]]](./missing-r18-bal-nested.md)
+
+[link [literal]][bal-ref]
+
+[bal-ref]: ./missing-r18-bal-ref.md
+
+[outer [inner-ref]](./ignored-r18-nested-ref-outer.md)
+
+[inner-ref]: ./missing-r18-nested-ref-inner.md
+`
+  const expectedMissing = [
+    'missing-r18-2a-root.md',
+    'missing-r18-2b-list.md',
+    'missing-r18-2c-qq.md',
+    'missing-r18-2d-lq-root.md',
+    'missing-r18-2e-lq-list.md',
+    'missing-r18-bt-empty-dest.md',
+    'missing-r18-bt-empty-label.md',
+    'missing-r18-empty-label.md',
+    'missing-r18-bt-html-hide.md',
+    'missing-r18-bt-uri-hide.md',
+    'missing-r18-bt-email-hide.md',
+    'missing-r18-bt-comment.md',
+    'missing-r18-999-img.png',
+    'missing-r18-q-full.md',
+    'missing-r18-q-short.md',
+    'missing-r18-q-img.png',
+    'missing-r18-q-nested.md',
+    'missing-r18-partial-own.md',
+    'missing-r18-sc-bad-inline1.md',
+    'missing-r18-sc-bad-inline2.md',
+    'missing-r18-bal-inline.md',
+    'missing-r18-bal-nested.md',
+    'missing-r18-bal-ref.md',
+    'missing-r18-nested-ref-inner.md',
+  ]
+  const checkErrors = (label) => {
+    const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+    const errors = unresolvedLinkErrors(project)
+    const unresolved = errors.filter((e) => e.includes('link-target-unresolved'))
+    assert.equal(
+      unresolved.length,
+      expectedMissing.length,
+      `[${label}] expected ${expectedMissing.length} unresolved errors, got ${unresolved.length}:\n${errors.join('\n')}`,
+    )
+    for (const name of expectedMissing) {
+      assert.ok(
+        unresolved.some((e) => e.includes(name)),
+        `[${label}] expected unresolved error for ${name}, got:\n${errors.join('\n')}`,
+      )
+    }
+    assert.equal(
+      errors.some((e) => e.includes('ignored-')),
+      false,
+      `[${label}] unexpected literal/suppressed diagnostic:\n${errors.join('\n')}`,
+    )
+  }
+
+  fs.writeFileSync(path.join(sample.dir, 'content/r19-phase1.md'), body)
+  checkErrors('LF')
+  fs.writeFileSync(path.join(sample.dir, 'content/r19-phase1.md'), body.replace(/\n/g, '\r\n'))
+  checkErrors('CRLF')
+  // Verify standalone CR parity on core scanner across every case in the fixture
+  const crHrefs = new Set(scanMarkdownLinks(body.replace(/\n/g, '\r')).map((x) => x.href))
+  for (const name of expectedMissing) {
+    assert.ok(crHrefs.has(`./${name}`), `[CR] expected ./${name}, got: ${[...crHrefs].join(', ')}`)
+  }
+  assert.equal([...crHrefs].some((h) => h.includes('ignored-')), false, `[CR] unexpected ignored href: ${[...crHrefs].join(', ')}`)
+
+  // Independent GFM §5.3 `[x]` task-checkbox vs reference assertions across LF, CRLF, and CR (Sol R18 #4)
+  for (const [eolName, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r']]) {
+    assert.deepEqual(
+      scanMarkdownLinks(`> prose${eol}> 2. [x] ordinary prose${eol}${eol}[x]: ./x.md${eol}`).map((l) => l.href),
+      ['./x.md'],
+      `[${eolName}] non-interrupting 2. [x] must remain a reference link`,
+    )
+    assert.deepEqual(
+      scanMarkdownLinks(`> - [x]${eol}${eol}[x]: ./x.md${eol}`).map((l) => l.href),
+      ['./x.md'],
+      `[${eolName}] terminal > - [x] with no following content must remain a reference link`,
+    )
+    assert.deepEqual(
+      scanMarkdownLinks(`> - [x]   ${eol}${eol}[x]: ./x.md${eol}`).map((l) => l.href),
+      ['./x.md'],
+      `[${eolName}] terminal > - [x] with only spaces must remain a reference link`,
+    )
+    assert.deepEqual(
+      scanMarkdownLinks(`> -${eol}>   [x] done${eol}${eol}[x]: ./x.md${eol}`),
+      [],
+      `[${eolName}] empty list item followed by indented [x] done must be a GFM checkbox`,
+    )
+    assert.deepEqual(
+      scanMarkdownLinks(`> - [x]${eol}>   continued${eol}${eol}[x]: ./x.md${eol}`),
+      [],
+      `[${eolName}] multiline task item [x]\\ncontinued must be a GFM checkbox`,
+    )
+    assert.deepEqual(
+      scanMarkdownLinks(`- first${eol}${eol}  [x] done${eol}${eol}[x]: ./x.md${eol}`).map((l) => l.href),
+      ['./x.md'],
+      `[${eolName}] second paragraph of list item must not be a GFM checkbox`,
+    )
+  }
+
+  // Linear scaling regressions for Opus R18-1, Sol R18 #1, Sol R18 #3, and adversarial inline HTML/brackets
+  const t0 = performance.now()
+  assert.deepEqual(scanMarkdownLinks(`> [a]: ./a\n${'[a]: ./a\n'.repeat(16000)}${'x"\n<custom/>\n'.repeat(16000)}`), [])
+  assert.deepEqual(scanMarkdownLinks(`> [a]: ./a\r\n${'[a]: ./a\r\n'.repeat(16000)}${'x"\r\n<custom/>\r\n'.repeat(16000)}`), [])
+  assert.deepEqual(scanMarkdownLinks(`${'> [a]: ./a\n'.repeat(4000)}prose\n${'<x a="1"/>\n'.repeat(4000)}`), [])
+  assert.deepEqual(scanMarkdownLinks(`${'> [a]: ./a\n'.repeat(8000)}"unclosed\n${'<custom/>\n'.repeat(8000)}`), [])
+  assert.deepEqual(
+    scanMarkdownLinks(`[x]: ./x.md\n\n${'> '.repeat(4000)}${'[x] '.repeat(4000)}\n`).map((l) => l.href),
+    ['./x.md'],
+  )
+  assert.deepEqual(
+    scanMarkdownLinks(`${'<a x=" '.repeat(5000)} ! > [ok](./ok.md)\n`).map((l) => l.href),
+    ['./ok.md'],
+  )
+  assert.ok(performance.now() - t0 < 2000, 'lazy type-7 dry-runs, deeply quoted checkboxes, and inline HTML scans must stay linear')
+})
+
+test('strict links enforce Phase 2 bracket-stack precedence, quoted inline HTML/destinations/titles, 999-char continuations, single-pass HTML decoding, and linear HTML delimiter scaling (Sol R19 1..7, Opus R19-2..4)', (t) => {
+  const sample = makeSampleProject(t)
+  const runStrictFail = () => {
+    try {
+      execFileSync(process.execPath, [bin, 'graph', '--validate', '--strict-links', '--project', sample.config], {
+        cwd: sample.dir,
+        stdio: 'pipe',
+      })
+      assert.fail('expected strict-links to fail on unresolved Round 20 fixture targets')
+    } catch (err) {
+      assert.equal(err.status, 1)
+      return `${err.stdout?.toString('utf8') ?? ''}\n${err.stderr?.toString('utf8') ?? ''}`
+        .split(/\r?\n/)
+        .filter((line) => line.includes('link-'))
+    }
+  }
+
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/ok.md'),
+    `---
+title: Ok
+summary: Valid target.
+kg:
+  id: sample-workspace:ok-r20
+  type: guide
+  status: active
+  audience: private
+  origin: human-authored
+---
+
+# Ok
+`,
+  )
+  // CodeQL #23 regression: single-pass decodeHtml does not double-unescape `&amp;lt;` -> `<`
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/entities.html'),
+    '<!doctype html><html><head><meta name="atelier:summary" content="Literal &amp;lt;script&amp;gt; &amp;quot;q&amp;quot; &amp;#39;a&amp;#39; and &lt;b&gt;"><title>Entities</title></head><body>Ok</body></html>\n',
+  )
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/entities.html.kg.json'),
+    JSON.stringify({
+      schema: 'mnstry.source-sidecar@v1',
+      asset: 'entities.html',
+      title: 'Entities',
+      summary: '',
+      tags: [],
+      kg: {
+        id: 'sample-workspace:entities-r20',
+        type: 'artifact',
+        domain: 'guides',
+        status: 'active',
+        lifecycle: 'active',
+        audience: 'private',
+        relations: {},
+      },
+    }),
+  )
+
+  const label499a = 'a'.repeat(499)
+  const label499b = 'b'.repeat(499)
+  const body = `---
+title: R20 Phase 2 Fixture
+summary: Exercises CommonMark Phase 1 -> Phase 2 link precedence and strict-links parity.
+kg:
+  id: sample-workspace:r20-phase2
+  type: guide
+  status: active
+  audience: private
+  origin: human-authored
+---
+
+[a \`]\`](./ok.md "\`") [z1](./r20-code-close-bracket.md) \`
+
+[a \`[\` b](./ok.md "\`") [z2](./r20-code-open-bracket.md) \`
+
+[a \`]]\` b](./ok.md "\`") [z3](./r20-code-double-bracket.md) \`
+
+[a <i title="]">](./ok.md "\`") [z4](./r20-html-bracket.md) \`
+
+[a <http://x/]>](./ok.md "\`") [z5](./r20-autolink-bracket.md) \`
+
+![a \`]\`](./r20-img-code-bracket.png "\`") [z6](./r20-after-img-code-bracket.md) \`
+
+[a](./ok.md) [b](<./ok.md>) [c](./r20-back\`tick.md) [z7](./r20-after-backtick-dest.md) \`
+
+> x <a
+> title="\`"> [z8](./r20-quoted-html-tick.md) \`
+
+> x <a
+> title="[z](./ignored-quoted-html-attr.md)">
+
+> [z9](
+> ./r20-quoted-dest.md)
+
+> [z10](./r20-quoted-title.md
+> "title")
+
+- [z11](
+  ./r20-list-dest-title.md
+  "title")
+
+[rdeep]: ./r20-depth2-ref.md
+[rok]: ./ok.md
+[rz]: ./ok.md
+[rshort1]: ./r20-spaced-frag-1.md
+[rshort2]: ./r20-spaced-frag-2.md
+[rshort3]: ./r20-spaced-frag-3.md
+[rempty]: <>
+[rfrag]: #heading
+[rimg]: ./r20-ref-img-in-link.png
+[rinimg]: ./ignored-ref-inside-img-alt.md
+[${label499a} ${label499b}]: ./r20-list-999.png
+[q${label499a.slice(1)} ${label499b}]: ./r20-quote-999.png
+
+[outer [literal [rdeep]]](./ignored-outer-depth2.md)
+
+[outer [rok][undefined]](./r20-outer-unresolved-inner.md)
+
+[outer [inner [rok]]][rz](./r20-adjacent-after-inner-ref.md)
+
+- ![cap][${label499a}
+  ${label499b}]
+
+> ![cap][q${label499a.slice(1)}
+>   ${label499b}]
+
+[rshort1](#x y)
+
+[](# [rshort2])
+
+[]([rshort3]# \`)
+
+[outer [rempty]](./ignored-after-empty-def.md)
+
+[outer [rfrag]](./ignored-after-frag-def.md)
+
+> [rcont]: ./ignored-container-def.md
+
+[outer [rcont]](./ignored-after-container-def.md)
+
+[![a][rimg]](./r20-outer-around-ref-img.md)
+
+![[in](./ignored-inline-inside-img.md)](./r20-img-strips-inner-link.png)
+
+![[a][rinimg]](./r20-img-strips-inner-ref.png)
+
+![unclosed [in](./r20-unclosed-img-keeps-link.md)
+
+[[a \`]]\` b](./r20-wiki-code-close.md)
+
+[[a <i title="]]"> b](./r20-wiki-html-close.md)
+
+[a [b](bad dest) c](./r20-malformed-inner-outer.md)
+
+| h1 | h2 |
+|---|---|
+| [c1](./r20-table-col1.md) | [c2](./r20-table-col2.md) | [c3](./ignored-table-surplus.md) |
+`
+
+  const expectedMissing = [
+    'r20-code-close-bracket.md',
+    'r20-code-open-bracket.md',
+    'r20-code-double-bracket.md',
+    'r20-html-bracket.md',
+    'r20-autolink-bracket.md',
+    'r20-img-code-bracket.png',
+    'r20-after-img-code-bracket.md',
+    'r20-back`tick.md',
+    'r20-after-backtick-dest.md',
+    'r20-quoted-html-tick.md',
+    'r20-quoted-dest.md',
+    'r20-quoted-title.md',
+    'r20-list-dest-title.md',
+    'r20-depth2-ref.md',
+    'r20-outer-unresolved-inner.md',
+    'r20-adjacent-after-inner-ref.md',
+    'r20-list-999.png',
+    'r20-quote-999.png',
+    'r20-spaced-frag-1.md',
+    'r20-spaced-frag-2.md',
+    'r20-spaced-frag-3.md',
+    'r20-ref-img-in-link.png',
+    'r20-outer-around-ref-img.md',
+    'r20-img-strips-inner-link.png',
+    'r20-img-strips-inner-ref.png',
+    'r20-unclosed-img-keeps-link.md',
+    'r20-wiki-code-close.md',
+    'r20-wiki-html-close.md',
+    'r20-malformed-inner-outer.md',
+    'r20-table-col1.md',
+    'r20-table-col2.md',
+  ]
+
+  const checkErrors = (label) => {
+    const errors = runStrictFail()
+    const unresolved = errors.filter((e) => e.includes('link-target-unresolved'))
+    assert.equal(
+      unresolved.length,
+      expectedMissing.length,
+      `[${label}] expected ${expectedMissing.length} unresolved errors, got ${unresolved.length}:\n${errors.join('\n')}`,
+    )
+    for (const name of expectedMissing) {
+      assert.ok(
+        unresolved.some((e) => e.includes(name)),
+        `[${label}] expected unresolved error for ${name}, got:\n${errors.join('\n')}`,
+      )
+    }
+    assert.equal(
+      errors.some((e) => e.includes('ignored-')),
+      false,
+      `[${label}] unexpected literal/suppressed diagnostic:\n${errors.join('\n')}`,
+    )
+  }
+
+  fs.writeFileSync(path.join(sample.dir, 'content/r20-phase2.md'), body)
+  checkErrors('LF')
+  fs.writeFileSync(path.join(sample.dir, 'content/r20-phase2.md'), body.replace(/\n/g, '\r\n'))
+  checkErrors('CRLF')
+
+  // Verify standalone CR parity on core scanner across every case in the fixture
+  const crHrefs = new Set(scanMarkdownLinks(body.replace(/\n/g, '\r')).map((x) => x.href))
+  for (const name of expectedMissing) {
+    assert.ok(crHrefs.has(`./${name}`), `[CR] expected ./${name}, got: ${[...crHrefs].join(', ')}`)
+  }
+  assert.equal([...crHrefs].some((h) => h.includes('ignored-')), false, `[CR] unexpected ignored href: ${[...crHrefs].join(', ')}`)
+
+  // Verify decodeHtml single-pass summary on the HTML sidecar node (CodeQL #23)
+  const built = buildCanonicalGraph(resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir }))
+  const entityNode = built.nodes.find((n) => n.id === 'sample-workspace:entities-r20')
+  assert.equal(entityNode?.summary, 'Literal &lt;script&gt; &quot;q&quot; &#39;a&#39; and <b>')
+
+  // Verify exact UTF-16 range and targetRange on multiline quoted/list links across LF, CRLF, and CR
+  for (const eol of ['\n', '\r\n', '\r']) {
+    const q = `> 🧭 [wrapped${eol}> label](${eol}> ./missing.md${eol}> "title")${eol}`
+    const links = scanMarkdownLinks(q)
+    assert.equal(links.length, 1)
+    assert.equal(q.slice(links[0].range.start, links[0].range.end), `[wrapped${eol}> label](${eol}> ./missing.md${eol}> "title")`)
+    assert.equal(q.slice(links[0].targetRange.start, links[0].targetRange.end), './missing.md')
+  }
+
+  // Linear scaling regressions for Sol R19 #1 (unclosed comments across 32k paragraphs and 20k repeated incomplete `<a `)
+  const t0 = performance.now()
+  assert.deepEqual(scanMarkdownLinks('Text <!-- plain\n\n'.repeat(32000)), [])
+  assert.deepEqual(scanMarkdownLinks('[x] ' + '<a '.repeat(20000) + '>'), [])
+  assert.deepEqual(scanMarkdownLinks('[x] <a a="' + ' <a b=" c=" '.repeat(5000) + '!>'), [])
+  assert.equal(scanMarkdownLinks('[[a]] '.repeat(20000) + '`').length, 20000)
+  assert.ok(performance.now() - t0 < 2000, 'inline HTML delimiter searches and wikilink scans must remain linear')
 })

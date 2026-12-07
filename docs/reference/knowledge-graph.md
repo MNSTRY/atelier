@@ -284,60 +284,71 @@ or `![[]]`). Scanner bounds are measured in UTF-16 code units (inclusive: 999
 UTF-16 code units for link labels, 4,096 UTF-16 code units for destinations, and
 1,024 UTF-16 code units for inline titles); closed non-fragment links
 exceeding any bound emit `link-exceeds-scanner-limit` rather than being silently
-ignored. The scanner implements a bounded single-pass CommonMark 0.31.2
-Appendix A Phase 1 + GFM §4.10 block-structure and link-reference scanner
-(recognizing LF, CRLF, and standalone CR line endings while retaining original
-offsets) covering inline links and embeds, reference-style links, and top-level
-definitions using a real container stack (`blockquote` and `list` frames with
-monotone tab-exact column advancement per CommonMark §2.2, §5.1, §5.2, and §5.3
-and O(1) blank-line list-run jumps across nested quote/list frames) plus
-paragraph-buffer §4.7 leading-definition stripping. Mutual block ownership
-covers fenced code blocks and HTML block types 1–7 per CommonMark §4.6 (at root,
-inside list items, and inside block quotes, with their bodies unscanned;
-same-container type-7 HTML tags never interrupt an open paragraph — even a
-definition-only one — matching CommonMark.js and micromark, while a non-mutating
-dry-run check permits an outdented lazy type-7 tag to open an HTML block when
-the unmatched inner container held only complete §4.7 definitions), GFM §4.10
-tables (at root and inside list items and block quotes, giving interrupting list
-markers precedence over table delimiters, keeping an accepted table header row
-out of definition extraction, enforcing header indent `<= 3`, delimiter/cell
-matching, and block termination by type-7 HTML, list markers, and 4-space
-indented code), ATX/Setext headings after open paragraphs, thematic breaks,
-inline-code and link segmentation across blank/quoted-blank lines, block
-boundaries, and unescaped GFM table cell pipes (applying CommonMark §6.1
-opening-backtick backslash-escape rules and excluding backticks inside
-reference definitions and live inline-link destinations/titles from code-span
-pairing), consecutive and multi-line definitions (multi-line labels up to 999
-UTF-16 code units with CommonMark §6.3 Unicode case-folded label normalization
-preserving dotless `ı` U+0131 distinct from `I`, next-line destinations,
-multi-line titles, empty `<>` destinations per CommonMark Example 200, unangled
-destinations with balanced parentheses, first-definition label reservation
-before destination-limit filtering, and stopping stripping on overlong
->999-unit root labels without adding the rejected paragraph to `defRanges` so
-visible inline links remain scannable), multiline full reference labels,
-whitespace-separated shortcut references (`[a] [b]`, `[a] (note)`), GFM §5.3
-task-list checkboxes including inside block quotes (`> - [x]`), wikilinks,
-outer links wrapping inline image embeds, backslash punctuation escapes,
-angle-bracket and balanced-parenthesis destinations, and inline titles.
+ignored. The scanner implements a linear-time CommonMark 0.31.2 Appendix A
+Phase 1 -> Phase 2 + GFM §4.10/§5.3 block-structure and inline link scanner
+(recognizing LF, CRLF, and standalone CR line endings while retaining exact
+original UTF-16 source offsets). Phase 1 tracks a real container stack
+(`blockquote` and `list` frames with monotone tab-exact column advancement per
+CommonMark §2.2, §5.1, §5.2, and §5.3 and O(1) blank-line list-run jumps across
+nested quote/list frames), strips leading §4.7 link reference definitions from
+paragraphs, records O(1) first-list-paragraph GFM §5.3 task-list checkboxes
+(including empty-item next-line and multiline task items while keeping
+non-interrupting `2. [x]` and terminal `- [x]` as references), and emits clean
+logical inline blocks with container prefixes and continuation indentation
+stripped. Mutual block ownership covers fenced code blocks and HTML block types
+1–7 per CommonMark §4.6 (at root, inside list items, and inside block quotes,
+with their bodies unscanned; same-container type-7 HTML tags never interrupt an
+open paragraph — even a definition-only one — matching CommonMark.js and
+micromark, while an O(1)-amortized incremental check permits an outdented lazy
+type-7 tag to open an HTML block when the unmatched inner container held only
+complete §4.7 definitions, keeping that block inside the unmatched inner
+container so the next outdented line closes it rather than swallowing following
+links, matching micromark), GFM §4.10 tables (at root and inside list items and
+block quotes, giving interrupting list markers precedence over table delimiters,
+keeping an accepted table header row out of definition extraction, enforcing
+header indent `<= 3`, delimiter/cell matching, capping emitted body cells at the
+header column count, and terminating tables on type-7 HTML, list markers, and
+4-space indented code), ATX/Setext headings after open paragraphs, thematic
+breaks, and consecutive or multi-line §4.7 reference definitions (multi-line
+labels up to 999 logical characters with CommonMark 0.31.2 §6.3 Unicode
+CaseFolding label normalization intentionally keeping dotless `ı` U+0131
+distinct from `I` — differing on purpose from `markdown-it`, `micromark`, and
+`commonmark.js`, which fold `ı` to `I` via `.toUpperCase()` — next-line
+destinations, multi-line titles, empty `<>` destinations per CommonMark Example
+200, unangled destinations with balanced parentheses, first-definition label
+reservation before destination-limit filtering, and stopping stripping on
+overlong >999-unit root labels so visible inline links remain scannable).
+Phase 2 runs a single left-to-right pass over each logical inline block using a
+real CommonMark §6.3 bracket stack with O(1)-amortized outer-link deactivation
+and §6.4 image alt-text flattening (so outer links wrapping inline or
+reference-style images emit both, while links/images/wikilinks nested inside a
+resolved image's alt text are suppressed), pre-indexed §6.1 inline code spans,
+strictly block-bounded §6.5 URI/email autolinks and §6.6 inline raw HTML with
+monotone delimiter cursors and attribute failure memoization, strict §6.3 inline
+destinations (angle-bracketed or balanced-parenthesis without unangled spaces,
+including empty `<>` / `()` destinations and quoted/multiline titles across
+container continuations), full/collapsed/shortcut references (rejecting
+whitespace-only second brackets like `[c][\n]`, falling back to shortcuts on
+invalid `(` tails such as `[a](note text)` or `[a](#x y)`, and measuring 999
+logical-char labels after continuation indentation removal), balanced literal
+brackets and nested malformed inner syntax inside outer labels, backslash
+punctuation escapes, and wikilinks (yielding to adjacent Markdown link/reference
+tails and never closing across code spans or inline HTML).
 Outside the scanner subset:
 4-space indented code blocks (their link-like text remains scanned to preserve pinned
 pre-existing behavior, though indented code still participates in Phase 1 block
 transitions and closes active GFM tables), reference definitions owned by
-containers (explicit `> [r]: ...` / `- [r]: ...` definitions participate in
-block-boundary classification and CommonMark first-definition label precedence
-so they neither swallow following unindented top-level definitions nor let a
-later top-level definition shadow them, while their own targets remain excluded
-from graph edges; 4+-column lazy continuations inside an unmatched container
-like `> 42. [c]: <>\n    [r]: ...` stay container-owned and excluded without
-shadowing a subsequent root definition, whereas root-owned continuation lines
-and unindented col `<= 3` top-level definitions immediately following a
-definition-only container still resolve as top-level definitions),
-links in surplus GFM table cells beyond the header column count,
-inline HTML comments within prose, HTML entity decoding in destinations,
-reference-style image embeds nested inside inline link labels (`[![a][r]](./x.md)`),
-links nested inside image alt text (`![[in](./in.md)](./img.png)`), malformed inner
-link/image syntax inside an outer label (`[a [b](bad dest) c](./x.md)`), and
-inline-code spans containing `]` inside an outer link label. Note that Obsidian
+containers (explicit container-owned `> [r]: ...` / `- [r]: ...` definitions
+participate in block-boundary classification, CommonMark first-definition
+label precedence, and inner-reference deactivation of enclosing links, while
+their own targets remain excluded from graph edges; 4+-column lazy continuations
+inside an unmatched inner container like `> 12345. [c]: <>\n>     [r]: ...` stay
+container-owned and excluded without shadowing a subsequent root definition,
+whereas root-owned continuation lines and unindented col `<= 3` top-level
+definitions immediately following a definition-only container still resolve as
+top-level definitions),
+Obsidian table-escaped wikilink aliases (`[[note\|alias]]`), and
+HTML entity decoding in destinations. Note that Obsidian
 materialization closes unclosed root and list-indented fences at EOF, not
 unclosed fences inside block quotes or unclosed HTML comments or raw HTML
 blocks. Any unrecognized flag exits 2.

@@ -9,7 +9,7 @@ import { ensureContainedPrivateDirectory, openRegularFileNoFollow } from '../pro
 import { withPrivateLock, publishPrivateFile, createVerifiedFileSequence, isPendingPrivateWrite } from '../project/durable-state.mjs';
 import { describeIngestionProcessor, extractIngestionEvidence } from './processors.mjs';
 import { ingestionDigest, ingestionJson, validateIngestionValue, INGESTION_MAX_PLAN_BYTES, INGESTION_MAX_EVIDENCE_ITEMS } from './contracts.mjs';
-import { extractSourceDigest, normalizeSha256Digest } from './digest.mjs';
+import { extractSourceDeduplicationKey, extractSourceDigest, normalizeSha256Digest } from './digest.mjs';
 export { ingestionDigest, validateIngestionValue } from './contracts.mjs';
 export { extractSourceDigest, normalizeSha256Digest } from './digest.mjs';
 
@@ -509,12 +509,11 @@ export function deduplicateSourcesByDigest(sources = []) {
   let duplicateCount = 0;
   for (const source of sources) {
     const digest = extractSourceDigest(source);
-    if (!digest) {
+    const key = extractSourceDeduplicationKey(source);
+    if (!digest || !key) {
       unique.push(source);
       continue;
     }
-    const processorId = typeof source?.processor?.id === 'string' && source.processor.id ? source.processor.id : '';
-    const key = processorId ? `${digest}\u0000${processorId}` : digest;
     if (!seen.has(key)) {
       seen.set(key, source);
       unique.push(source);

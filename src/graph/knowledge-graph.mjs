@@ -261,14 +261,17 @@ function extractMarkdownSummary(raw) {
   return ''
 }
 
+const HTML_ENTITIES = Object.freeze({
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&#x27;': "'",
+})
+
 function decodeHtml(value) {
-  return String(value ?? '')
-    .replaceAll('&amp;', '&')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
-    .replaceAll('&#x27;', "'")
+  return String(value ?? '').replace(/&(?:amp|lt|gt|quot|#39|#x27);/g, (entity) => HTML_ENTITIES[entity] ?? entity)
 }
 
 function extractHtmlMeta(abs, rel) {
@@ -765,7 +768,6 @@ export const LINK_DIAGNOSTIC_CODES = Object.freeze([
   'link-exceeds-scanner-limit',
 ])
 
-const WIKILINK_RE = /\[\[([^[\]|#^]+)([#^][^[\]|]*)?(?:\|[^[\]]*)?\]\]/g
 // Bounds are measured in UTF-16 code units (JavaScript string `.length`).
 const MAX_LINK_LABEL_LEN = 999
 const MAX_LINK_DEST_LEN = 4096
@@ -774,10 +776,13 @@ const MAX_INLINE_PAREN_DEPTH = 32
 const MAX_LIMIT_DIAGNOSTICS_PER_FILE = 64
 
 function normalizeRefLabel(label) {
-  // CommonMark §6.3 Unicode case folding: preserve dotless `ı` (U+0131), which has
-  // no default Unicode case-fold mapping (`toUpperCase()` would otherwise merge it
-  // with `I`), while applying `.toLowerCase().toUpperCase()` for full folding
-  // (`ß`/`ẞ` -> `SS`, `ς`/`σ`/`Σ` -> `Σ`, `ϴ`/`θ`/`Θ` -> `Θ`).
+  // CommonMark 0.31.2 §6.3 Unicode case folding: preserve dotless `ı` (U+0131),
+  // which has no default Unicode CaseFolding mapping (`toUpperCase()` would
+  // otherwise merge it with `I`), while applying `.toLowerCase().toUpperCase()`
+  // for full folding (`ß`/`ẞ` -> `SS`, `ς`/`σ`/`Σ` -> `Σ`, `ϴ`/`θ`/`Θ` -> `Θ`).
+  // Note: this intentionally follows the CommonMark 0.31.2 spec rather than the
+  // plain `.toUpperCase()` behavior of JS renderers (markdown-it, micromark,
+  // commonmark.js), which fold `ı` to `I`.
   const collapsed = String(label ?? '')
     .replace(/[\t\n\r ]+/g, ' ')
     .replace(/^ | $/g, '')
@@ -788,174 +793,10 @@ function normalizeRefLabel(label) {
     .join('\u0131')
 }
 
-// Merge overlapping/adjacent break intervals while preserving disjoint zero-width
-// block boundaries `[pos, pos]` so `crossesBreak` runs in O(log B).
-function normalizeSyntaxBreaks(rawBreaks) {
-  if (rawBreaks.length === 0) return []
-  const sorted = [...rawBreaks].sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  const out = [[sorted[0][0], sorted[0][1]]]
-  for (let i = 1; i < sorted.length; i += 1) {
-    const [s, e] = sorted[i]
-    const prev = out[out.length - 1]
-    if (s <= prev[1]) {
-      if (e > prev[1]) prev[1] = e
-    } else {
-      out.push([s, e])
-    }
-  }
-  return out
-}
-
-// True iff any structural boundary in `breaks` lies strictly inside `(start, end)`
-// (for zero-width `[p, p]`, `start < p && p < end`; for non-empty `[s, e]`, `s < end && e > start`).
-function crossesBreak(breaks, start, end) {
-  if (!breaks || breaks.length === 0 || start >= end) return false
-  let lo = 0
-  let hi = breaks.length - 1
-  let idx = breaks.length
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1
-    const [bs, be] = breaks[mid]
-    if (be > start || (bs === be && bs > start)) {
-      idx = mid
-      hi = mid - 1
-    } else {
-      lo = mid + 1
-    }
-  }
-  if (idx >= breaks.length) return false
-  const [bs, be] = breaks[idx]
-  return bs === be ? bs < end : bs < end && be > start
-}
-
-// Zero-regex GFM §5.3 task-list checkbox prefix check for `[ ]` / `[x]` / `[X]`
-// at `open` on the line starting at `ls`. Requires the innermost container marker
-// immediately preceding `[` to be a list marker (`-`, `*`, `+`, or `1.`/`1)`),
-// allowing arbitrary enclosing blockquote (`>`) and list nesting.
-function isTaskCheckboxPrefix(text, ls, open) {
-  let i = ls
-  let sawListMarker = false
-  while (i < open) {
-    while (i < open && (text[i] === ' ' || text[i] === '\t')) i += 1
-    if (i >= open) break
-    const ch = text[i]
-    if (ch === '>') {
-      sawListMarker = false
-      i += 1
-      continue
-    }
-    if ((ch === '-' || ch === '*' || ch === '+') && i + 1 < open && (text[i + 1] === ' ' || text[i + 1] === '\t')) {
-      sawListMarker = true
-      i += 2
-      continue
-    }
-    if (isAsciiDigit(ch.charCodeAt(0))) {
-      let j = i
-      while (j < open && j - i < 9 && isAsciiDigit(text.charCodeAt(j))) j += 1
-      if (j < open && (text[j] === '.' || text[j] === ')') && j + 1 < open && (text[j + 1] === ' ' || text[j + 1] === '\t')) {
-        sawListMarker = true
-        i = j + 2
-        continue
-      }
-    }
-    return false
-  }
-  return sawListMarker
-}
-
-// Merge half-open `[start, end)` ranges into sorted disjoint intervals so
-// membership and overlap queries run in O(log R) instead of scanning every range.
-function mergeSortedRanges(ranges) {
-  if (ranges.length === 0) return []
-  const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  const merged = [[sorted[0][0], sorted[0][1]]]
-  for (let i = 1; i < sorted.length; i += 1) {
-    const [start, end] = sorted[i]
-    const last = merged[merged.length - 1]
-    if (start <= last[1]) {
-      if (end > last[1]) last[1] = end
-    } else {
-      merged.push([start, end])
-    }
-  }
-  return merged
-}
-
-function rangeContains(sortedRanges, pos) {
-  let lo = 0
-  let hi = sortedRanges.length - 1
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1
-    const [a, b] = sortedRanges[mid]
-    if (pos < a) hi = mid - 1
-    else if (pos >= b) lo = mid + 1
-    else return true
-  }
-  return false
-}
-
-function rangeOverlaps(sortedRanges, start, end) {
-  let lo = 0
-  let hi = sortedRanges.length - 1
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1
-    const [a, b] = sortedRanges[mid]
-    if (end <= a) hi = mid - 1
-    else if (start >= b) lo = mid + 1
-    else return true
-  }
-  return false
-}
-
 function isEscapedAt(text, pos) {
   let backslashes = 0
   for (let i = pos - 1; i >= 0 && text[i] === '\\'; i -= 1) backslashes += 1
   return (backslashes & 1) === 1
-}
-
-// Backward scan from `close - 1` down to `minOpen` for the unescaped opening `[`
-// of a Markdown link label. Allows single soft line breaks (LF or CRLF) within
-// the label (matching CommonMark and pre-existing multiline links), skips over
-// already-matched inline image embeds (`![alt](img)`) and backslash-escaped
-// brackets (`\[`, `\]`), and stops on unescaped `]` or any blank line (`\n[ \t\r]*\n`).
-function findLinkLabelOpen(text, close, minOpen, embedSpans = null) {
-  let eIdx = -1
-  if (embedSpans && embedSpans.length > 0 && embedSpans[embedSpans.length - 1][1] > minOpen) {
-    let lo = 0
-    let hi = embedSpans.length - 1
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1
-      if (embedSpans[mid][1] <= close) {
-        eIdx = mid
-        lo = mid + 1
-      } else {
-        hi = mid - 1
-      }
-    }
-  }
-  let sawNewline = false
-  let nonSpaceSinceNewline = false
-  for (let i = close - 1; i >= minOpen; i -= 1) {
-    if (eIdx >= 0 && embedSpans[eIdx][1] === i + 1) {
-      const embedStart = embedSpans[eIdx][0]
-      if (embedStart < minOpen) return -1
-      nonSpaceSinceNewline = true
-      i = embedStart
-      eIdx -= 1
-      continue
-    }
-    const ch = text[i]
-    if (ch === ']' && !isEscapedAt(text, i)) return -1
-    if (ch === '[' && !isEscapedAt(text, i)) return i
-    if (ch === '\n' || (ch === '\r' && text[i + 1] !== '\n')) {
-      if (sawNewline && !nonSpaceSinceNewline) return -1
-      sawNewline = true
-      nonSpaceSinceNewline = false
-    } else if (ch !== '\r' && ch !== ' ' && ch !== '\t') {
-      nonSpaceSinceNewline = true
-    }
-  }
-  return -1
 }
 
 // Decode CommonMark backslash-escaped ASCII punctuation before splitting path
@@ -989,81 +830,89 @@ function decodeAndSplitDest(rawTarget) {
   return { href: decodedHref, fragment: '', rawHrefLength: rawTarget.length }
 }
 
-// Parse optional inline Markdown link whitespace + CommonMark title (`"..."`,
-// `'...'`, or `(...)`) starting at `from` and ending at the link's closing `)`.
-// Returns `{ closeParen, titleOverLimit, sawTitleOpener }`. Only flags
-// `titleOverLimit` when a matching closing quote/paren followed by optional
-// whitespace and `)` actually closes the link; because each title delimiter is
-// preceded by whitespace (never `\`), scans for the same delimiter are strictly disjoint.
-function findInlineCloseAfterDest(text, from) {
+// Parse optional inline Markdown link whitespace + CommonMark §6.3 title (`"..."`,
+// `'...'`, or `(...)`) starting at `from` within a single Phase 2 logical block
+// `buf` (already normalized to `\n` with container prefixes stripped) and ending
+// at the link's closing `)`. Uses per-block failure watermarks (`limits`) so
+// repeated unclosed quotes/parens never scan quadratically.
+function findInlineCloseAfterDest(buf, from, limits = null) {
   let i = from
   let sawNewline = false
   let nonSpaceSinceNewline = false
-  while (i < text.length) {
-    const ch = text[i]
+  while (i < buf.length) {
+    const ch = buf[i]
     if (ch === ' ' || ch === '\t') {
       i += 1
-    } else if (ch === '\n' || ch === '\r') {
-      if (sawNewline && !nonSpaceSinceNewline) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
+    } else if (ch === '\n') {
+      if (sawNewline && !nonSpaceSinceNewline) return { closeParen: -1, titleOverLimit: false }
       sawNewline = true
       nonSpaceSinceNewline = false
-      i += ch === '\r' && text[i + 1] === '\n' ? 2 : 1
+      i += 1
     } else {
       break
     }
   }
-  if (i >= text.length) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
-  if (text[i] === ')') return { closeParen: i, titleOverLimit: false, sawTitleOpener: false }
+  if (i >= buf.length) return { closeParen: -1, titleOverLimit: false }
+  if (buf[i] === ')') return { closeParen: i, titleOverLimit: false }
   // A title requires at least one separating whitespace character after the destination.
-  if (i === from) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
-  const open = text[i]
+  if (i === from) return { closeParen: -1, titleOverLimit: false }
+  const open = buf[i]
   const close = open === '"' ? '"' : open === "'" ? "'" : open === '(' ? ')' : null
-  if (!close) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
+  if (!close) return { closeParen: -1, titleOverLimit: false }
   i += 1
+  if (limits) {
+    if (close === '"' && i >= limits.noDQuoteFrom) return { closeParen: -1, titleOverLimit: false }
+    if (close === "'" && i >= limits.noSQuoteFrom) return { closeParen: -1, titleOverLimit: false }
+    if (close === ')' && i >= limits.noCloseParenFrom) return { closeParen: -1, titleOverLimit: false }
+  }
   const titleBodyStart = i
   let tSawNewline = false
   let tNonSpace = false
-  while (i < text.length) {
-    const ch = text[i]
-    if (ch === '\\' && i + 1 < text.length && isAsciiPunctuation(text.charCodeAt(i + 1))) {
+  while (i < buf.length) {
+    const ch = buf[i]
+    if (ch === '\\' && i + 1 < buf.length && isAsciiPunctuation(buf.charCodeAt(i + 1))) {
       tNonSpace = true
       i += 2
       continue
     }
-    if (open === '(' && ch === '(') return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
+    if (open === '(' && ch === '(') return { closeParen: -1, titleOverLimit: false }
     if (ch === close) {
       const titleLen = i - titleBodyStart
       i += 1
       let aSawNewline = false
       let aNonSpace = false
-      while (i < text.length) {
-        const ach = text[i]
+      while (i < buf.length) {
+        const ach = buf[i]
         if (ach === ' ' || ach === '\t') {
           i += 1
-        } else if (ach === '\n' || ach === '\r') {
-          if (aSawNewline && !aNonSpace) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
+        } else if (ach === '\n') {
+          if (aSawNewline && !aNonSpace) return { closeParen: -1, titleOverLimit: false }
           aSawNewline = true
           aNonSpace = false
-          i += ach === '\r' && text[i + 1] === '\n' ? 2 : 1
+          i += 1
         } else {
           break
         }
       }
-      return i < text.length && text[i] === ')'
-        ? { closeParen: i, titleOverLimit: titleLen > MAX_LINK_TITLE_LEN, sawTitleOpener: true }
-        : { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
+      return i < buf.length && buf[i] === ')'
+        ? { closeParen: i, titleOverLimit: titleLen > MAX_LINK_TITLE_LEN }
+        : { closeParen: -1, titleOverLimit: false }
     }
-    if (ch === '\n' || ch === '\r') {
-      if (tSawNewline && !tNonSpace) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
+    if (ch === '\n') {
+      if (tSawNewline && !tNonSpace) return { closeParen: -1, titleOverLimit: false }
       tSawNewline = true
       tNonSpace = false
-      if (ch === '\r' && text[i + 1] === '\n') i += 1
     } else if (ch !== ' ' && ch !== '\t') {
       tNonSpace = true
     }
     i += 1
   }
-  return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
+  if (limits) {
+    if (close === '"' && titleBodyStart < limits.noDQuoteFrom) limits.noDQuoteFrom = titleBodyStart
+    if (close === "'" && titleBodyStart < limits.noSQuoteFrom) limits.noSQuoteFrom = titleBodyStart
+    if (close === ')' && titleBodyStart < limits.noCloseParenFrom) limits.noCloseParenFrom = titleBodyStart
+  }
+  return { closeParen: -1, titleOverLimit: false }
 }
 
 function isAsciiPunctuation(code) {
@@ -1575,27 +1424,398 @@ function parseRefDefTitleAcrossLines(text, lines, startLineIdx, startPos) {
   return null
 }
 
-// Emit inline-code segment barriers for a GFM §4.10 table row: line bounds plus
-// every unescaped `|` cell separator (matching `countGfmTableCells` so inline
-// code spans never cross cell boundaries while `\|` remains inside a cell).
-function emitTableRowInlineBreaks(text, rowStart, rowEnd, lineStart, nextOffset, inlineBreaks) {
-  inlineBreaks.push([lineStart, lineStart])
-  for (let i = rowStart; i < rowEnd; i += 1) {
-    if (text[i] === '|' && !(i > rowStart && text[i - 1] === '\\')) {
-      inlineBreaks.push([i, i + 1])
+// Dry-run variant of `parseRefDefTitleAcrossLines` distinguishing permanent failure
+// (`'failed'`) from a still-open multiline title at the end of `lines` (`'unclosed'`)
+// so `isParagraphDefOnlyLazyCheck` never rescans title lines (O(N) guaranteed).
+function parseRefDefTitleDry(text, lines, startLineIdx, startPos) {
+  const firstLine = lines[startLineIdx]
+  if (startPos >= firstLine.rawEnd) return { status: 'failed' }
+  const open = text[startPos]
+  const close = open === '"' ? '"' : open === "'" ? "'" : open === '(' ? ')' : null
+  if (!close) return { status: 'failed' }
+  let lineIdx = startLineIdx
+  let pos = startPos + 1
+  while (lineIdx < lines.length) {
+    const lineEnd = lines[lineIdx].rawEnd
+    while (pos < lineEnd) {
+      const ch = text[pos]
+      if (ch === '\\' && pos + 1 < lineEnd && isAsciiPunctuation(text.charCodeAt(pos + 1))) {
+        pos += 2
+        continue
+      }
+      if (open === '(' && ch === '(') return { status: 'failed' }
+      if (ch === close) {
+        let tail = pos + 1
+        while (tail < lineEnd && (text[tail] === ' ' || text[tail] === '\t')) tail += 1
+        return tail === lineEnd ? { status: 'closed', endLineIdx: lineIdx } : { status: 'failed' }
+      }
+      pos += 1
+    }
+    lineIdx += 1
+    if (lineIdx < lines.length) pos = lines[lineIdx].rawStart
+  }
+  return { status: 'unclosed', open, close }
+}
+
+// Incremental O(1)-amortized check for whether an open paragraph leaf's buffered
+// `lines` consist solely of complete CommonMark §4.7 link reference definitions
+// (without mutating `leaf.lines` or re-walking previously parsed definitions or
+// unfinished multiline labels/titles). Once irrevocable prose or malformed syntax
+// is encountered, sets `leaf.defProseConfirmed = true` so subsequent lazy type-7
+// checks return false in O(1) (Opus R18-1, Sol R18 #1).
+function isParagraphDefOnlyLazyCheck(text, leaf) {
+  if (leaf.defProseConfirmed) return false
+  const lines = leaf.lines
+  const st = (leaf.defState ??= {
+    idx: 0,
+    waitKind: null,
+    waitLine: 0,
+    waitLabelLen: 0,
+    waitTitleOpen: '',
+    waitTitleClose: '',
+  })
+
+  // Resume an incremental wait across only newly appended lines.
+  if (st.waitKind === 'title') {
+    for (let li = st.waitLine; li < lines.length; li += 1) {
+      const lineEnd = lines[li].rawEnd
+      let pos = lines[li].rawStart
+      while (pos < lineEnd) {
+        const ch = text[pos]
+        if (ch === '\\' && pos + 1 < lineEnd && isAsciiPunctuation(text.charCodeAt(pos + 1))) {
+          pos += 2
+          continue
+        }
+        if (st.waitTitleOpen === '(' && ch === '(') {
+          leaf.defProseConfirmed = true
+          return false
+        }
+        if (ch === st.waitTitleClose) {
+          let tail = pos + 1
+          while (tail < lineEnd && (text[tail] === ' ' || text[tail] === '\t')) tail += 1
+          if (tail === lineEnd) {
+            st.idx = li + 1
+            st.waitKind = null
+            break
+          }
+          leaf.defProseConfirmed = true
+          return false
+        }
+        pos += 1
+      }
+      if (st.waitKind === null) break
+    }
+    if (st.waitKind === 'title') {
+      st.waitLine = lines.length
+      return false
+    }
+  } else if (st.waitKind === 'label') {
+    for (let li = st.waitLine; li < lines.length; li += 1) {
+      st.waitLabelLen += 1
+      if (st.waitLabelLen > MAX_LINK_LABEL_LEN) {
+        leaf.defProseConfirmed = true
+        return false
+      }
+      const line = lines[li]
+      for (let pos = line.rawStart; pos < line.rawEnd; pos += 1) {
+        const ch = text[pos]
+        if (ch === '\\' && pos + 1 < line.rawEnd && isAsciiPunctuation(text.charCodeAt(pos + 1))) {
+          st.waitLabelLen += 2
+          if (st.waitLabelLen > MAX_LINK_LABEL_LEN) {
+            leaf.defProseConfirmed = true
+            return false
+          }
+          pos += 1
+          continue
+        }
+        if (ch === '[') {
+          leaf.defProseConfirmed = true
+          return false
+        }
+        if (ch === ']') {
+          st.waitKind = null
+          break
+        }
+        st.waitLabelLen += 1
+        if (st.waitLabelLen > MAX_LINK_LABEL_LEN) {
+          leaf.defProseConfirmed = true
+          return false
+        }
+      }
+      if (st.waitKind === null) break
+    }
+    if (st.waitKind === 'label') {
+      st.waitLine = lines.length
+      return false
+    }
+  } else if (st.waitKind === 'dest') {
+    if (lines.length <= st.waitLine) return false
+    st.waitKind = null
+  } else if (st.waitKind === 'maybeTitle') {
+    if (lines.length <= st.waitLine) return true
+    const nextLine = lines[st.waitLine]
+    const ch = nextLine.rawStart < nextLine.rawEnd ? text[nextLine.rawStart] : ''
+    if (ch === '"' || ch === "'" || ch === '(') {
+      const tRes = parseRefDefTitleDry(text, lines, st.waitLine, nextLine.rawStart)
+      if (tRes.status === 'closed') {
+        st.idx = tRes.endLineIdx + 1
+        st.waitKind = null
+      } else if (tRes.status === 'unclosed') {
+        st.waitKind = 'title'
+        st.waitLine = lines.length
+        st.waitTitleOpen = tRes.open
+        st.waitTitleClose = tRes.close
+        return false
+      } else {
+        leaf.defProseConfirmed = true
+        return false
+      }
+    } else {
+      st.idx = st.waitLine
+      st.waitKind = null
     }
   }
-  inlineBreaks.push([nextOffset, nextOffset])
+
+  while (st.idx < lines.length) {
+    const first = lines[st.idx]
+    if ((st.idx === 0 && first.indent > 3) || first.rawStart >= first.rawEnd || text[first.rawStart] !== '[') {
+      leaf.defProseConfirmed = true
+      return false
+    }
+    let labelEndLineIdx = -1
+    let closeBracket = -1
+    let labelLen = 0
+    let hasNonWs = false
+    let firstNonWs = ''
+    for (let li = st.idx; li < lines.length; li += 1) {
+      const line = lines[li]
+      if (li > st.idx) {
+        labelLen += 1
+        if (labelLen > MAX_LINK_LABEL_LEN) {
+          leaf.defProseConfirmed = true
+          return false
+        }
+      }
+      const segStart = li === st.idx ? first.rawStart + 1 : line.rawStart
+      for (let i = segStart; i < line.rawEnd; i += 1) {
+        const ch = text[i]
+        if (ch === '\\' && i + 1 < line.rawEnd && isAsciiPunctuation(text.charCodeAt(i + 1))) {
+          if (!hasNonWs) {
+            hasNonWs = true
+            firstNonWs = '\\'
+          }
+          labelLen += 2
+          if (labelLen > MAX_LINK_LABEL_LEN) {
+            leaf.defProseConfirmed = true
+            return false
+          }
+          i += 1
+          continue
+        }
+        if (ch === '[') {
+          leaf.defProseConfirmed = true
+          return false
+        }
+        if (ch === ']') {
+          labelEndLineIdx = li
+          closeBracket = i
+          break
+        }
+        if (ch !== ' ' && ch !== '\t' && !hasNonWs) {
+          hasNonWs = true
+          firstNonWs = ch
+        }
+        labelLen += 1
+        if (labelLen > MAX_LINK_LABEL_LEN) {
+          leaf.defProseConfirmed = true
+          return false
+        }
+      }
+      if (closeBracket !== -1) break
+    }
+    if (closeBracket === -1) {
+      st.waitKind = 'label'
+      st.waitLine = lines.length
+      st.waitLabelLen = labelLen
+      return false
+    }
+    const labelEndLine = lines[labelEndLineIdx]
+    if (
+      closeBracket + 1 >= labelEndLine.rawEnd ||
+      text[closeBracket + 1] !== ':' ||
+      labelLen === 0 ||
+      !hasNonWs ||
+      firstNonWs === '^'
+    ) {
+      leaf.defProseConfirmed = true
+      return false
+    }
+
+    let destLineIdx = labelEndLineIdx
+    let destCursor = closeBracket + 2
+    while (destCursor < labelEndLine.rawEnd && (text[destCursor] === ' ' || text[destCursor] === '\t')) destCursor += 1
+    if (destCursor === labelEndLine.rawEnd) {
+      if (labelEndLineIdx + 1 >= lines.length) {
+        st.waitKind = 'dest'
+        st.waitLine = lines.length
+        return false
+      }
+      destLineIdx = labelEndLineIdx + 1
+      destCursor = lines[destLineIdx].rawStart
+    }
+    const destLine = lines[destLineIdx]
+    if (destCursor >= destLine.rawEnd) {
+      leaf.defProseConfirmed = true
+      return false
+    }
+
+    let afterDest = destCursor
+    if (text[destCursor] === '<') {
+      let closeAngle = -1
+      let nestedOpen = false
+      for (let i = destCursor + 1; i < destLine.rawEnd; i += 1) {
+        const ch = text[i]
+        if (ch === '\\' && i + 1 < destLine.rawEnd && isAsciiPunctuation(text.charCodeAt(i + 1))) {
+          i += 1
+          continue
+        }
+        if (ch === '<') {
+          nestedOpen = true
+          break
+        }
+        if (ch === '>') {
+          closeAngle = i
+          break
+        }
+      }
+      if (nestedOpen || closeAngle === -1) {
+        leaf.defProseConfirmed = true
+        return false
+      }
+      afterDest = closeAngle + 1
+    } else {
+      let end = destCursor
+      let parenDepth = 0
+      let badDest = false
+      while (end < destLine.rawEnd) {
+        const ch = text[end]
+        if (ch === '\\' && end + 1 < destLine.rawEnd && isAsciiPunctuation(text.charCodeAt(end + 1))) {
+          end += 2
+          continue
+        }
+        const code = ch.charCodeAt(0)
+        if (ch === ' ' || ch === '\t' || code < 0x20 || code === 0x7f) break
+        if (ch === '(') {
+          parenDepth += 1
+        } else if (ch === ')') {
+          if (parenDepth === 0) {
+            badDest = true
+            break
+          }
+          parenDepth -= 1
+        }
+        end += 1
+      }
+      if (badDest || parenDepth !== 0 || end === destCursor) {
+        leaf.defProseConfirmed = true
+        return false
+      }
+      if (end < destLine.rawEnd && text[end] !== ' ' && text[end] !== '\t') {
+        leaf.defProseConfirmed = true
+        return false
+      }
+      afterDest = end
+    }
+
+    let wsAfter = afterDest
+    while (wsAfter < destLine.rawEnd && (text[wsAfter] === ' ' || text[wsAfter] === '\t')) wsAfter += 1
+    if (wsAfter < destLine.rawEnd) {
+      if (wsAfter === afterDest) {
+        leaf.defProseConfirmed = true
+        return false
+      }
+      const tRes = parseRefDefTitleDry(text, lines, destLineIdx, wsAfter)
+      if (tRes.status === 'closed') {
+        st.idx = tRes.endLineIdx + 1
+        continue
+      }
+      if (tRes.status === 'unclosed') {
+        st.waitKind = 'title'
+        st.waitLine = lines.length
+        st.waitTitleOpen = tRes.open
+        st.waitTitleClose = tRes.close
+        return false
+      }
+      leaf.defProseConfirmed = true
+      return false
+    }
+    if (destLineIdx + 1 < lines.length) {
+      const nextLine = lines[destLineIdx + 1]
+      const ch = nextLine.rawStart < nextLine.rawEnd ? text[nextLine.rawStart] : ''
+      if (ch === '"' || ch === "'" || ch === '(') {
+        const tRes = parseRefDefTitleDry(text, lines, destLineIdx + 1, nextLine.rawStart)
+        if (tRes.status === 'closed') {
+          st.idx = tRes.endLineIdx + 1
+          continue
+        }
+        if (tRes.status === 'unclosed') {
+          st.waitKind = 'title'
+          st.waitLine = lines.length
+          st.waitTitleOpen = tRes.open
+          st.waitTitleClose = tRes.close
+          return false
+        }
+        leaf.defProseConfirmed = true
+        return false
+      }
+      st.idx = destLineIdx + 1
+      continue
+    }
+    st.waitKind = 'maybeTitle'
+    st.waitLine = lines.length
+    return true
+  }
+  return true
+}
+
+// Emit per-cell inline blocks for a GFM §4.10 table row (capped at `maxCells`
+// header columns per GFM §4.10, splitting only on unescaped `|` so `\|` stays
+// inside cell content and inline code/links never cross cell boundaries).
+function emitTableRowInlineBlocks(text, rowStart, rowEnd, inlineBlocks, maxCells) {
+  let start = rowStart
+  let end = rowEnd
+  while (start < end && (text[start] === ' ' || text[start] === '\t')) start += 1
+  while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end -= 1
+  if (start >= end) return
+  if (text[start] === '|') start += 1
+  if (end > start && text[end - 1] === '|' && !(end - 2 >= start && text[end - 2] === '\\')) {
+    end -= 1
+  }
+  let cellStart = start
+  let emitted = 0
+  for (let i = start; i <= end; i += 1) {
+    if (i === end || (text[i] === '|' && !(i > start && text[i - 1] === '\\'))) {
+      if (emitted < maxCells) {
+        let cs = cellStart
+        let ce = i
+        while (cs < ce && (text[cs] === ' ' || text[cs] === '\t')) cs += 1
+        while (ce > cs && (text[ce - 1] === ' ' || text[ce - 1] === '\t')) ce -= 1
+        if (cs < ce) inlineBlocks.push({ segments: [[cs, ce]] })
+      }
+      emitted += 1
+      cellStart = i + 1
+    }
+  }
 }
 
 // Strip all leading CommonMark §4.7 link reference definitions from the front of
-// a paragraph's `lines` buffer (in place unless `dryRun` is true). Root definitions
-// (including continuation lines owned by a root paragraph) emit into `refDefs`,
-// `defRanges`, and `limitViolations`; container definitions participate in
-// block-boundary classification and CommonMark first-definition label precedence
-// (`seenRefKeys`, when explicitly container-prefixed) without emitting graph edges.
+// a paragraph's `lines` buffer in place. Root definitions (including continuation
+// lines owned by a root paragraph) emit into `refDefs` and `limitViolations`;
+// container definitions participate in block-boundary classification and
+// CommonMark first-definition label precedence (`seenRefKeys`, when explicitly
+// owned by the matched container) without emitting graph edges.
 // Returns the number of lines remaining after leading definitions.
-function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limitViolations, seenLimitStarts, dryRun = false) {
+function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, limitViolations, seenLimitStarts) {
   let idx = 0
   while (idx < lines.length) {
     const first = lines[idx]
@@ -1774,7 +1994,7 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limit
     }
 
     if (labelLen > MAX_LINK_LABEL_LEN) {
-      if (!dryRun && !seenLimitStarts.has(defStart)) {
+      if (!seenLimitStarts.has(defStart)) {
         seenLimitStarts.add(defStart)
         recordLimitViolation(
           limitViolations,
@@ -1782,21 +2002,19 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limit
           `reference link label exceeds ${MAX_LINK_LABEL_LEN} UTF-16 code unit scanner limit`,
         )
       }
-      // CommonMark §4.7 rejects >999-character labels: stop stripping without adding
-      // to `defRanges` so the rejected paragraph stays scannable for visible inline
-      // links while neither registering a definition nor exposing a following one.
+      // CommonMark §4.7 rejects >999-character labels: stop stripping without
+      // consuming the rejected paragraph so visible inline links remain scannable
+      // while neither registering a definition nor exposing a following one.
       break
     }
 
     idx = endLineIdx + 1
-    if (dryRun) continue
-    defRanges.push([defStart, defEnd])
 
     const key = normalizeRefLabel(rawLabel)
     if (isExcludedDef) {
-      // Reserve CommonMark first-definition precedence for explicit container-prefixed
-      // definitions (`> [c]:`, `- [c]:`), without letting an unmatched 4-column lazy
-      // continuation inside an unmatched container shadow a following root definition.
+      // Reserve CommonMark first-definition precedence for explicit container-owned
+      // definitions (`> [c]:`, `- [c]:`), without letting a lazy/unmatched continuation
+      // inside an unmatched inner container shadow a following root definition.
       if (first.reserveIfExcluded && key && !seenRefKeys.has(key)) seenRefKeys.add(key)
       continue
     }
@@ -1825,49 +2043,81 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limit
       targetRange: { start: targetStart, end: targetStart + rawHrefLength },
     })
   }
-  if (dryRun) return lines.length - idx
   if (idx > 0) lines.splice(0, idx)
   return lines.length
 }
 
-// Unified single-pass CommonMark 0.31.2 Phase 1 + GFM §4.10 block-structure and
-// link-reference-definition scanner from `bodyStart` to EOF. Shared by
-// `unclosedFenceAtEnd`, `unscannedRegionsAndRefDefs`, and `scanMarkdownLinksDetailed`
-// using a real container stack (`blockquote` and `list` frames with monotone
-// tab-exact column advancement and O(1) blank-line list-run jumps) plus
-// paragraph-buffer §4.7 leading-definition stripping so nested containers,
-// fences, HTML blocks 1–7, GFM tables, Setext headings, lazy continuations,
-// inline-code boundaries, and link reference definitions share ONE state machine.
+// Unified linear-time CommonMark 0.31.2 Phase 1 + GFM §4.10/§5.3 block-structure
+// and link-reference-definition scanner from `bodyStart` to EOF. Shared by
+// `unclosedFenceAtEnd` and `scanMarkdownLinksDetailed` using a real container
+// stack (`blockquote` and `list` frames with monotone tab-exact column
+// advancement and O(1) blank-line list-run jumps), paragraph-buffer §4.7
+// leading-definition stripping, O(1) GFM task-checkbox recording, and clean
+// logical inline-block emission for Phase 2.
 function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
-  const fenceRanges = []
-  const htmlRanges = []
   const refDefs = new Map()
   const seenRefKeys = new Set()
   const seenLimitStarts = new Set()
-  const defRanges = []
-  const inlineBreaks = []
+  const taskCheckboxOffsets = new Set()
+  const inlineBlocks = []
 
-  const containers = [] // { kind: 'blockquote' } | { kind: 'list', padding, empty }
+  const containers = [] // { kind: 'blockquote' } | { kind: 'list', padding, empty, hasChildBlock }
   const specialIndices = [] // strictly increasing indices of blockquote or empty list frames
   let openBlockQuotes = 0
   let leaf = null // null | { kind: 'paragraph'|'fence'|'html15'|'html67'|'table'|'indented', ... }
 
-  const pushBlankBreak = (start, end) => {
-    if (inlineBreaks.length > 0 && inlineBreaks[inlineBreaks.length - 1][1] === start) {
-      inlineBreaks[inlineBreaks.length - 1][1] = end
-    } else {
-      inlineBreaks.push([start, end])
+  const markDirectListChild = () => {
+    const top = containers[containers.length - 1]
+    if (top && top.kind === 'list') top.hasChildBlock = true
+  }
+
+  const recordListCheckboxIfPresent = (lines, isFirstListPara, owningList) => {
+    if (!isFirstListPara) return
+    if (lines.length === 0) {
+      // A definition-only first paragraph produces no paragraph node in the list item.
+      if (owningList) owningList.hasChildBlock = false
+      return
+    }
+    const first = lines[0]
+    const s = first.rawStart
+    if (
+      s + 3 <= first.rawEnd &&
+      text[s] === '[' &&
+      (text[s + 1] === ' ' || text[s + 1] === 'x' || text[s + 1] === 'X') &&
+      text[s + 2] === ']'
+    ) {
+      // GFM §5.3 task-list item: `[ ]`/`[x]`/`[X]` at start of the first
+      // paragraph of a list item, followed by whitespace (or EOL) and remaining
+      // non-whitespace paragraph content.
+      let after = s + 3
+      if (after === first.rawEnd) {
+        if (lines.length > 1) taskCheckboxOffsets.add(s)
+      } else if (text[after] === ' ' || text[after] === '\t') {
+        while (after < first.rawEnd && (text[after] === ' ' || text[after] === '\t')) after += 1
+        if (after < first.rawEnd || lines.length > 1) {
+          taskCheckboxOffsets.add(s)
+        }
+      }
     }
   }
 
-  const closeLeaf = (endOffset) => {
+  const emitLinesAsInlineBlock = (lines) => {
+    if (lines.length === 0) return
+    const segments = new Array(lines.length)
+    for (let i = 0; i < lines.length; i += 1) {
+      segments[i] = [lines[i].rawStart, lines[i].rawEnd]
+    }
+    inlineBlocks.push({ segments })
+  }
+
+  const closeLeaf = () => {
     if (!leaf) return
-    if (leaf.kind === 'fence') {
-      fenceRanges.push([leaf.start, endOffset])
-    } else if (leaf.kind === 'html15' || leaf.kind === 'html67') {
-      htmlRanges.push([leaf.start, endOffset])
-    } else if (leaf.kind === 'paragraph') {
-      stripLeadingRefDefs(text, leaf.lines, refDefs, seenRefKeys, defRanges, limitViolations, seenLimitStarts)
+    if (leaf.kind === 'paragraph') {
+      stripLeadingRefDefs(text, leaf.lines, refDefs, seenRefKeys, limitViolations, seenLimitStarts)
+      recordListCheckboxIfPresent(leaf.lines, leaf.isFirstListPara, leaf.owningList)
+      emitLinesAsInlineBlock(leaf.lines)
+    } else if (leaf.kind === 'indented') {
+      if (leaf.segments.length > 0) inlineBlocks.push({ segments: leaf.segments })
     }
     leaf = null
   }
@@ -1960,48 +2210,49 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
     // Step 2: Handle non-paragraph active leaf continuation or closure.
     if (leaf && leaf.kind !== 'paragraph') {
       if (!allMatched) {
-        closeLeaf(lineStart)
+        closeLeaf()
         truncateContainers(matched)
         allMatched = true
-        inlineBreaks.push([lineStart, lineStart])
       } else if (leaf.kind === 'fence') {
         const p = matchedBlank ? { blank: true } : { blank: ws.wsBlank, indent: ws.wsEndCol - cur.col, nextPos: ws.wsEndPos }
         if (!p.blank && p.indent <= 3 && isFenceCloserAt(lineSlice, p.indent, p.nextPos, leaf)) {
-          closeLeaf(nextOffset)
+          closeLeaf()
         }
         continue
       } else if (leaf.kind === 'html67') {
         if (matchedBlank || ws.wsBlank) {
-          closeLeaf(lineStart)
-          pushBlankBreak(lineStart, nextOffset)
+          closeLeaf()
         }
         continue
       } else if (leaf.kind === 'html15') {
         if (!matchedBlank && leaf.endCheck(lineSlice.slice(cur.pos))) {
-          closeLeaf(nextOffset)
+          closeLeaf()
         }
         continue
       } else if (leaf.kind === 'indented') {
-        const p = matchedBlank ? { blank: true } : { blank: ws.wsBlank, indent: ws.wsEndCol - cur.col }
+        const p = matchedBlank ? { blank: true } : { blank: ws.wsBlank, indent: ws.wsEndCol - cur.col, nextPos: ws.wsEndPos }
         if (p.blank) {
-          pushBlankBreak(lineStart, nextOffset)
+          if (leaf.segments.length > 0) {
+            inlineBlocks.push({ segments: leaf.segments })
+            leaf.segments = []
+          }
           continue
         }
-        if (p.indent >= 4) continue
-        leaf = null
-        inlineBreaks.push([lineStart, lineStart])
+        if (p.indent >= 4) {
+          leaf.segments.push([lineStart + p.nextPos, rawLineEnd])
+          continue
+        }
+        closeLeaf()
       } else if (leaf.kind === 'table') {
         const p = matchedBlank
           ? { blank: true }
           : { blank: ws.wsBlank, indent: ws.wsEndCol - cur.col, nextPos: ws.wsEndPos, nextCol: ws.wsEndCol }
         if (p.blank) {
           leaf = null
-          pushBlankBreak(lineStart, nextOffset)
           continue
         }
         if (p.indent >= 4) {
-          leaf = { kind: 'indented' }
-          inlineBreaks.push([lineStart, lineStart])
+          leaf = { kind: 'indented', segments: [[lineStart + p.nextPos, rawLineEnd]] }
           continue
         }
         // Check whether a block-level structure interrupts the GFM table; if not, stay a table row.
@@ -2016,11 +2267,10 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
               matchHtmlBlockType6Or7(lineSlice, p.nextPos, true) > 0)) ||
           matchListMarkerAt(lineSlice, p, false) !== null
         if (!tableInterrupted) {
-          emitTableRowInlineBreaks(text, lineStart + p.nextPos, rawLineEnd, lineStart, nextOffset, inlineBreaks)
+          emitTableRowInlineBlocks(text, lineStart + p.nextPos, rawLineEnd, inlineBlocks, leaf.headerCells)
           continue
         }
         leaf = null
-        inlineBreaks.push([lineStart, lineStart])
       }
     }
 
@@ -2034,12 +2284,11 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
     }
 
     const closeUnmatchedForNewBlock = () => {
-      if (leaf) closeLeaf(lineStart)
+      if (leaf) closeLeaf()
       if (!allMatched) {
         truncateContainers(matched)
         allMatched = true
       }
-      inlineBreaks.push([lineStart, lineStart])
     }
 
     let p = matchedBlank
@@ -2048,40 +2297,25 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
 
     while (true) {
       if (p.blank) {
-        if (leaf) closeLeaf(lineStart)
+        if (leaf) closeLeaf()
         if (!allMatched) truncateContainers(matched)
-        pushBlankBreak(lineStart, nextOffset)
         break
       }
 
       if (p.indent >= 4) {
         if (leaf?.kind === 'paragraph') {
-          const explicitContainer = matched > 0 || openedContainerOnLine
-          const lineRaw = text.slice(lineStart + p.nextPos, rawLineEnd)
-          const prevLine = leaf.lines[leaf.lines.length - 1]
-          if (
-            !leaf.couldBeDefOnly &&
-            (lineRaw.includes(']:') ||
-              lineRaw.includes('"') ||
-              lineRaw.includes("'") ||
-              lineRaw.includes(')') ||
-              (prevLine && text[prevLine.rawEnd - 1] === ':'))
-          ) {
-            leaf.couldBeDefOnly = true
-          }
+          const ownsContainer = allMatched && (matched > 0 || openedContainerOnLine)
           leaf.lines.push({
             rawStart: lineStart + p.nextPos,
             rawEnd: rawLineEnd,
-            lineStart,
-            nextOffset,
             indent: p.indent,
-            inContainer: explicitContainer || leaf.inContainer,
-            reserveIfExcluded: explicitContainer,
+            inContainer: ownsContainer || leaf.inContainer,
+            reserveIfExcluded: ownsContainer,
           })
-          leaf.totalChars += rawLineEnd - (lineStart + p.nextPos) + 1
         } else {
           closeUnmatchedForNewBlock()
-          leaf = { kind: 'indented' }
+          markDirectListChild()
+          leaf = { kind: 'indented', segments: [[lineStart + p.nextPos, rawLineEnd]] }
         }
         break
       }
@@ -2091,6 +2325,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       // 1. Block quote marker (`>`).
       if (ch === '>') {
         closeUnmatchedForNewBlock()
+        markDirectListChild()
         specialIndices.push(containers.length)
         containers.push({ kind: 'blockquote' })
         openBlockQuotes += 1
@@ -2108,7 +2343,19 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       // 2. ATX heading (`#`).
       if (ch === '#' && isAtxHeadingAt(lineSlice, p.nextPos)) {
         closeUnmatchedForNewBlock()
-        inlineBreaks.push([nextOffset, nextOffset])
+        markDirectListChild()
+        let s = p.nextPos
+        while (s < lineSlice.length && lineSlice[s] === '#') s += 1
+        while (s < lineSlice.length && (lineSlice[s] === ' ' || lineSlice[s] === '\t')) s += 1
+        let e = lineSlice.length
+        while (e > s && (lineSlice[e - 1] === ' ' || lineSlice[e - 1] === '\t')) e -= 1
+        let hashStart = e
+        while (hashStart > s && lineSlice[hashStart - 1] === '#') hashStart -= 1
+        if (hashStart < e && (hashStart === s || lineSlice[hashStart - 1] === ' ' || lineSlice[hashStart - 1] === '\t')) {
+          e = hashStart
+          while (e > s && (lineSlice[e - 1] === ' ' || lineSlice[e - 1] === '\t')) e -= 1
+        }
+        if (s < e) inlineBlocks.push({ segments: [[lineStart + s, lineStart + e]] })
         break
       }
 
@@ -2116,6 +2363,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       const fenceOpen = matchFenceOpenerAt(lineSlice, p.indent, p.nextPos)
       if (fenceOpen) {
         closeUnmatchedForNewBlock()
+        markDirectListChild()
         leaf = {
           kind: 'fence',
           ...fenceOpen,
@@ -2131,45 +2379,38 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         const endCheck = matchHtmlBlock1To5EndPredicate(lineSlice, p.nextPos)
         if (endCheck) {
           closeUnmatchedForNewBlock()
-          const openPos = lineStart + p.nextPos
-          if (endCheck(lineSlice.slice(p.nextPos))) {
-            htmlRanges.push([openPos, nextOffset])
-          } else {
-            leaf = { kind: 'html15', start: openPos, endCheck }
+          markDirectListChild()
+          if (!endCheck(lineSlice.slice(p.nextPos))) {
+            leaf = { kind: 'html15', endCheck }
           }
           break
         }
         // CommonMark §4.6: type-6 HTML can interrupt a paragraph; type-7 HTML cannot
         // interrupt a same-container paragraph (even a definition-only one, matching
         // CommonMark.js and micromark). On a lazy/outdented line (`!allMatched`),
-        // a dry-run check allows type-7 HTML only when the unmatched inner container's
-        // buffered paragraph consists solely of complete §4.7 definitions without
-        // prematurely mutating an unfinished multi-line title or definition.
+        // an O(1)-amortized incremental check allows type-7 HTML only when the
+        // unmatched inner container's buffered paragraph consists solely of complete
+        // §4.7 definitions, and keeps the HTML block inside that unmatched inner
+        // container (matching micromark) so the next outdented line closes it rather
+        // than being swallowed (Opus R18-1, R18-2, Sol R18 #1).
+        let lazyType7 = false
         let htmlKind = matchHtmlBlockType6Or7(lineSlice, p.nextPos, false)
         if (htmlKind === 0 && matchHtmlBlockType6Or7(lineSlice, p.nextPos, true) === 7) {
           if (leaf?.kind !== 'paragraph') {
             htmlKind = 7
-          } else if (!allMatched && leaf.couldBeDefOnly) {
-            const remaining = stripLeadingRefDefs(
-              text,
-              leaf.lines,
-              refDefs,
-              seenRefKeys,
-              defRanges,
-              limitViolations,
-              seenLimitStarts,
-              true,
-            )
-            if (remaining === 0) {
-              htmlKind = 7
-            } else {
-              leaf.couldBeDefOnly = false
-            }
+          } else if (!allMatched && isParagraphDefOnlyLazyCheck(text, leaf)) {
+            htmlKind = 7
+            lazyType7 = true
           }
         }
         if (htmlKind > 0) {
-          closeUnmatchedForNewBlock()
-          leaf = { kind: 'html67', start: lineStart + p.nextPos }
+          if (lazyType7) {
+            closeLeaf()
+          } else {
+            closeUnmatchedForNewBlock()
+            markDirectListChild()
+          }
+          leaf = { kind: 'html67' }
           break
         }
       }
@@ -2182,24 +2423,24 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           leaf.lines,
           refDefs,
           seenRefKeys,
-          defRanges,
           limitViolations,
           seenLimitStarts,
         )
         if (remaining > 0) {
+          emitLinesAsInlineBlock(leaf.lines)
           leaf = null
-          inlineBreaks.push([lineStart, nextOffset])
           break
         }
         // Paragraph consisted solely of definitions: fall through so `---` can be a
         // thematic break and `===` starts a new paragraph (CommonMark Example 197).
+        if (leaf.isFirstListPara && leaf.owningList) leaf.owningList.hasChildBlock = false
         leaf = null
       }
 
       // 6. Thematic break (`---`, `***`, `___`).
       if ((ch === '*' || ch === '-' || ch === '_') && isThematicBreakAt(p.nextPos)) {
         closeUnmatchedForNewBlock()
-        inlineBreaks.push([lineStart, nextOffset])
+        markDirectListChild()
         break
       }
 
@@ -2209,8 +2450,9 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       const lm = matchListMarkerAt(lineSlice, p, interruptingPara)
       if (lm) {
         closeUnmatchedForNewBlock()
+        markDirectListChild()
         if (lm.isEmpty) specialIndices.push(containers.length)
-        containers.push({ kind: 'list', padding: lm.padding, empty: lm.isEmpty })
+        containers.push({ kind: 'list', padding: lm.padding, empty: lm.isEmpty, hasChildBlock: false })
         openedContainerOnLine = true
         matched = containers.length
         allMatched = true
@@ -2241,21 +2483,14 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
                   preceding,
                   refDefs,
                   seenRefKeys,
-                  defRanges,
                   limitViolations,
                   seenLimitStarts,
                 )
+                recordListCheckboxIfPresent(preceding, leaf.isFirstListPara, leaf.owningList)
+                emitLinesAsInlineBlock(preceding)
               }
-              emitTableRowInlineBreaks(
-                text,
-                headerEntry.rawStart,
-                headerEntry.rawEnd,
-                headerEntry.lineStart,
-                headerEntry.nextOffset,
-                inlineBreaks,
-              )
-              inlineBreaks.push([lineStart, nextOffset])
-              leaf = { kind: 'table' }
+              emitTableRowInlineBlocks(text, headerEntry.rawStart, headerEntry.rawEnd, inlineBlocks, delimCells)
+              leaf = { kind: 'table', headerCells: delimCells }
               break
             }
           }
@@ -2265,38 +2500,34 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       // 9. Ordinary paragraph line (either continuing/lazily continuing `leaf`, or
       // opening a new paragraph after closing any unmatched containers).
       const explicitContainer = matched > 0 || openedContainerOnLine
-      const lineEntry = {
-        rawStart: lineStart + p.nextPos,
-        rawEnd: rawLineEnd,
-        lineStart,
-        nextOffset,
-        indent: p.indent,
-        inContainer: explicitContainer,
-        reserveIfExcluded: explicitContainer,
-      }
       if (leaf?.kind === 'paragraph') {
-        const lineRaw = text.slice(lineEntry.rawStart, rawLineEnd)
-        const prevLine = leaf.lines[leaf.lines.length - 1]
-        if (
-          !leaf.couldBeDefOnly &&
-          (lineRaw.includes(']:') ||
-            lineRaw.includes('"') ||
-            lineRaw.includes("'") ||
-            lineRaw.includes(')') ||
-            (prevLine && text[prevLine.rawEnd - 1] === ':'))
-        ) {
-          leaf.couldBeDefOnly = true
-        }
-        leaf.lines.push(lineEntry)
-        leaf.totalChars += rawLineEnd - lineEntry.rawStart + 1
+        leaf.lines.push({
+          rawStart: lineStart + p.nextPos,
+          rawEnd: rawLineEnd,
+          indent: p.indent,
+          inContainer: explicitContainer,
+          reserveIfExcluded: explicitContainer,
+        })
       } else {
         if (!allMatched) truncateContainers(matched)
+        const top = containers[containers.length - 1]
+        const isFirstListPara = Boolean(top && top.kind === 'list' && !top.hasChildBlock)
+        if (top && top.kind === 'list') top.hasChildBlock = true
+        const lineEntry = {
+          rawStart: lineStart + p.nextPos,
+          rawEnd: rawLineEnd,
+          indent: p.indent,
+          inContainer: explicitContainer,
+          reserveIfExcluded: explicitContainer,
+        }
         leaf = {
           kind: 'paragraph',
           lines: [lineEntry],
-          totalChars: rawLineEnd - lineEntry.rawStart + 1,
           inContainer: explicitContainer,
-          couldBeDefOnly: lineEntry.rawStart < rawLineEnd && text[lineEntry.rawStart] === '[',
+          isFirstListPara,
+          owningList: isFirstListPara ? top : null,
+          defProseConfirmed: !(p.indent <= 3 && lineEntry.rawStart < rawLineEnd && text[lineEntry.rawStart] === '['),
+          defState: null,
         }
       }
       break
@@ -2305,542 +2536,898 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
 
   let openFence = null
   if (leaf?.kind === 'fence') {
-    fenceRanges.push([leaf.start, text.length])
     if (!leaf.hasBlockQuote) {
       openFence = { char: leaf.char, length: leaf.length, indent: leaf.indent, start: leaf.start }
     }
   } else {
-    closeLeaf(text.length)
+    closeLeaf()
   }
-  return { fenceRanges, openFence, htmlRanges, refDefs, defRanges, inlineBreaks }
+  return { openFence, refDefs, seenRefKeys, taskCheckboxOffsets, inlineBlocks }
 }
 
-// Confirm whether an unangled balanced/escaped destination that already exceeded
-// `MAX_LINK_DEST_LEN` actually closes with `)` or whitespace at `parenDepth === 0`,
-// skipping plain text runs via regex. Returns `{ badDest, destEnd, closeParen }`.
-function confirmOverLimitBalancedDest(text, from, initialParenDepth) {
-  const specialRe = /[()\\ \t\n\r\x00-\x1f]/g
-  specialRe.lastIndex = from
-  let parenDepth = initialParenDepth
-  while (true) {
-    const m = specialRe.exec(text)
-    if (!m) return { badDest: true, destEnd: -1, closeParen: -1 }
-    const pos = m.index
-    const ch = text[pos]
-    if (ch === '\\' && pos + 1 < text.length && isAsciiPunctuation(text.charCodeAt(pos + 1))) {
-      specialRe.lastIndex = pos + 2
-      continue
-    }
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-      return parenDepth > 0
-        ? { badDest: true, destEnd: -1, closeParen: -1 }
-        : { badDest: false, destEnd: pos, closeParen: -1 }
-    }
-    if (ch.charCodeAt(0) < 0x20) {
-      return { badDest: true, destEnd: -1, closeParen: -1 }
-    }
-    if (ch === '(') {
-      parenDepth += 1
-      if (parenDepth > MAX_INLINE_PAREN_DEPTH) return { badDest: true, destEnd: -1, closeParen: -1 }
-    } else if (ch === ')') {
-      if (parenDepth === 0) return { badDest: false, destEnd: pos, closeParen: pos }
-      parenDepth -= 1
-    }
-  }
+function isAsciiAlnum(code) {
+  return isAsciiLetter(code) || isAsciiDigit(code)
 }
 
-// Bounded forward scanner for inline Markdown links `[label](href)` and embeds
-// `![alt](href)` / `![](href)`. Supports nested links wrapping image embeds
-// (`[![alt](img)](href)`), surrounding destination whitespace, angle-bracket
-// destinations (`<...>`) with backslash escapes, balanced parentheses and
-// CommonMark punctuation escapes (`\)`) inside unangled destinations, and
-// optional titles (`"..."`, `'...'`, `(...)`). Bounds are inclusive at
-// MAX_LINK_LABEL_LEN (999), MAX_LINK_DEST_LEN (4096), and MAX_LINK_TITLE_LEN
-// (1024) UTF-16 code units; closed non-fragment links exceeding any bound emit
-// `link-exceeds-scanner-limit`.
-function scanInlineMarkdownLinks(text, skipped, beginsInside, limitViolations, syntaxBreaks = null, collectTails = null) {
-  const inlineLinks = []
-  const nonEmbedInlineRanges = []
-  const inlineEmbedSpans = []
-  const suppressedInlineRanges = []
-  let cursor = 0
-  let floor = 0
-  let nextCloseParen = text.indexOf(')')
-  let nextOpenParen = text.indexOf('(')
-  let nextBackslash = text.indexOf('\\')
-  let nextHash = text.indexOf('#')
-  let nextTick = collectTails ? text.indexOf('`') : -1
-  const blankLineRe = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)/g
-  let nextBlankLine = -1
-  let blankScannedTo = 0
-  const findNextBlankLine = (from) => {
-    if (nextBlankLine >= from) return nextBlankLine
-    if (blankScannedTo >= text.length) return -1
-    blankLineRe.lastIndex = Math.max(from, blankScannedTo)
-    const m = blankLineRe.exec(text)
-    if (m) {
-      nextBlankLine = m.index
-      blankScannedTo = m.index + 1
-      return m.index
-    }
-    blankScannedTo = text.length
-    nextBlankLine = -1
-    return -1
+function isEmailLocalChar(code) {
+  return (
+    isAsciiAlnum(code) ||
+    code === 0x2e || // .
+    code === 0x21 || // !
+    code === 0x23 || // #
+    code === 0x24 || // $
+    code === 0x25 || // %
+    code === 0x26 || // &
+    code === 0x27 || // '
+    code === 0x2a || // *
+    code === 0x2b || // +
+    code === 0x2f || // /
+    code === 0x3d || // =
+    code === 0x3f || // ?
+    code === 0x5e || // ^
+    code === 0x5f || // _
+    code === 0x60 || // `
+    code === 0x7b || // {
+    code === 0x7c || // |
+    code === 0x7d || // }
+    code === 0x7e || // ~
+    code === 0x2d // -
+  )
+}
+
+// Zero-regex, strictly O(N)-amortized CommonMark 0.31.2 §6.5 (URI / email autolink)
+// and §6.6 (inline raw HTML open tag, close tag, comment, processing instruction,
+// declaration, CDATA) matcher operating on a single Phase 2 logical block `buf`.
+// Delimiter lookups are bounded strictly to `buf` and reuse monotone next-position
+// cursors (`nextGt`, `nextCommentEnd`, `nextPiEnd`, `nextCdataEnd`), quote
+// watermarks (`noDQuoteFrom`, `noSQuoteFrom`), and `failedAttrPos` memoization
+// so repeated unclosed comments or opening tags stay strictly O(buf.length) (Sol R19 #1).
+function matchInlineHtmlOrAutolinkEnd(buf, pos, limits) {
+  const limit = buf.length
+  if (pos + 2 >= limit || buf[pos] !== '<') return -1
+  const c1 = buf.charCodeAt(pos + 1)
+
+  const findMonotone = (key, needle, from) => {
+    if (limits[key] === -1) return -1
+    if (limits[key] < from) limits[key] = buf.indexOf(needle, from)
+    return limits[key]
   }
-  let nextWs = -1
-  let wsScannedTo = 0
-  const findNextWs = (from) => {
-    if (nextWs >= from) return nextWs
-    let i = Math.max(from, wsScannedTo)
-    while (i < text.length) {
-      const ch = text[i]
-      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-        nextWs = i
-        wsScannedTo = i + 1
-        return i
+
+  // 1. Closing tag: `</tagName ws*>`
+  if (c1 === 0x2f) {
+    let i = pos + 2
+    if (i >= limit || !isAsciiLetter(buf.charCodeAt(i))) return -1
+    i += 1
+    while (i < limit) {
+      const code = buf.charCodeAt(i)
+      if (isAsciiAlnum(code) || code === 0x2d) i += 1
+      else break
+    }
+    while (i < limit) {
+      const ch = buf[i]
+      if (ch === ' ' || ch === '\t' || ch === '\n') i += 1
+      else break
+    }
+    return i < limit && buf[i] === '>' ? i + 1 : -1
+  }
+
+  // 2. HTML comment (`<!-->`, `<!--->`, `<!--...-->`), CDATA (`<![CDATA[...]]>`),
+  //    or declaration (`<!NAME ...>`).
+  if (c1 === 0x21) {
+    if (buf.startsWith('<!--', pos)) {
+      if (pos + 4 < limit && buf[pos + 4] === '>') return pos + 5
+      if (pos + 5 < limit && buf[pos + 4] === '-' && buf[pos + 5] === '>') return pos + 6
+      const end = findMonotone('nextCommentEnd', '-->', pos + 4)
+      return end !== -1 ? end + 3 : -1
+    }
+    if (buf.startsWith('<![CDATA[', pos)) {
+      const end = findMonotone('nextCdataEnd', ']]>', pos + 9)
+      return end !== -1 ? end + 3 : -1
+    }
+    let i = pos + 2
+    if (i < limit && isAsciiLetter(buf.charCodeAt(i))) {
+      while (i < limit && isAsciiLetter(buf.charCodeAt(i))) i += 1
+      if (i < limit && (buf[i] === ' ' || buf[i] === '\t' || buf[i] === '\n')) {
+        const gt = findMonotone('nextGt', '>', i + 1)
+        return gt !== -1 ? gt + 1 : -1
       }
-      i += 1
     }
-    wsScannedTo = text.length
-    nextWs = -1
     return -1
   }
 
-  while (cursor < text.length) {
-    const mid = text.indexOf('](', cursor)
-    if (mid === -1) break
-    cursor = mid + 2
-    // Backslash-escaped `\]` does not close a link label and must not advance `floor`.
-    if (isEscapedAt(text, mid)) continue
+  // 3. Processing instruction: `<? ... ?>`
+  if (c1 === 0x3f) {
+    const end = findMonotone('nextPiEnd', '?>', pos + 2)
+    return end !== -1 ? end + 2 : -1
+  }
 
-    // CommonMark allows horizontal spaces/tabs (and at most one soft line break)
-    // immediately after `(` before the destination.
-    let destStart = mid + 2
-    let leadNewline = false
-    let leadInvalid = false
-    while (destStart < text.length) {
-      const ch = text[destStart]
-      if (ch === ' ' || ch === '\t') {
-        destStart += 1
-      } else if (ch === '\n' || ch === '\r') {
-        if (leadNewline) {
-          leadInvalid = true
+  // Remaining constructs (URI autolink, HTML open tag, email autolink) all require a `>` in `buf`.
+  const firstGt = findMonotone('nextGt', '>', pos + 2)
+  if (firstGt === -1) return -1
+
+  if (isAsciiLetter(c1)) {
+    // 4a. CommonMark §6.5 URI autolink: `<scheme:non-ws-non-angle*>` (scheme len 2..32).
+    let si = pos + 2
+    const schemeLimit = Math.min(firstGt, pos + 33)
+    while (si < schemeLimit) {
+      const code = buf.charCodeAt(si)
+      if (isAsciiAlnum(code) || code === 0x2b || code === 0x2e || code === 0x2d) si += 1
+      else break
+    }
+    if (si >= pos + 3 && si < firstGt && buf[si] === ':') {
+      let validUri = true
+      for (let j = si + 1; j < firstGt; j += 1) {
+        const code = buf.charCodeAt(j)
+        if (code <= 0x20 || code === 0x7f || code === 0x3c) {
+          validUri = false
           break
         }
-        leadNewline = true
-        destStart += ch === '\r' && text[destStart + 1] === '\n' ? 2 : 1
+      }
+      if (validUri) return firstGt + 1
+    }
+
+    // 4b. CommonMark §6.6 HTML open tag: `<tagName (ws attr)* ws? /?>`.
+    let i = pos + 2
+    while (i < limit) {
+      const code = buf.charCodeAt(i)
+      if (isAsciiAlnum(code) || code === 0x2d) i += 1
+      else break
+    }
+    const visitedAttrStarts = []
+    let openFailed = false
+    while (i < limit) {
+      if (limits.failedAttrPos && limits.failedAttrPos.has(i)) {
+        openFailed = true
+        break
+      }
+      const wsStart = i
+      while (i < limit) {
+        const ch = buf[i]
+        if (ch === ' ' || ch === '\t' || ch === '\n') i += 1
+        else break
+      }
+      const hadWs = i > wsStart
+      if (i >= limit) {
+        openFailed = true
+        break
+      }
+      if (buf[i] === '>') return i + 1
+      if (buf[i] === '/' && i + 1 < limit && buf[i + 1] === '>') return i + 2
+      if (!hadWs || !isHtmlAttrNameStart(buf.charCodeAt(i))) {
+        openFailed = true
+        break
+      }
+      visitedAttrStarts.push(wsStart)
+      i += 1
+      while (i < limit && isHtmlAttrNameChar(buf.charCodeAt(i))) i += 1
+      const afterName = i
+      while (i < limit) {
+        const ch = buf[i]
+        if (ch === ' ' || ch === '\t' || ch === '\n') i += 1
+        else break
+      }
+      if (i < limit && buf[i] === '=') {
+        i += 1
+        while (i < limit) {
+          const ch = buf[i]
+          if (ch === ' ' || ch === '\t' || ch === '\n') i += 1
+          else break
+        }
+        if (i >= limit) {
+          openFailed = true
+          break
+        }
+        const q = buf[i]
+        if (q === '"' || q === "'") {
+          const searchFrom = i + 1
+          const noQuoteFrom = q === '"' ? limits.noDQuoteFrom : limits.noSQuoteFrom
+          if (searchFrom >= noQuoteFrom) {
+            openFailed = true
+            break
+          }
+          const closeQ = buf.indexOf(q, searchFrom)
+          if (closeQ === -1) {
+            if (q === '"' && searchFrom < limits.noDQuoteFrom) limits.noDQuoteFrom = searchFrom
+            if (q === "'" && searchFrom < limits.noSQuoteFrom) limits.noSQuoteFrom = searchFrom
+            openFailed = true
+            break
+          }
+          i = closeQ + 1
+        } else {
+          const valStart = i
+          while (i < limit) {
+            const vc = buf[i]
+            if (
+              vc === ' ' ||
+              vc === '\t' ||
+              vc === '\n' ||
+              vc === '"' ||
+              vc === "'" ||
+              vc === '=' ||
+              vc === '<' ||
+              vc === '>' ||
+              vc === '`'
+            ) {
+              break
+            }
+            i += 1
+          }
+          if (i === valStart) {
+            openFailed = true
+            break
+          }
+        }
       } else {
+        i = afterName
+      }
+    }
+    if (openFailed && visitedAttrStarts.length > 0) {
+      if (!limits.failedAttrPos) limits.failedAttrPos = new Set()
+      for (const p of visitedAttrStarts) limits.failedAttrPos.add(p)
+    }
+  }
+
+  // 5. CommonMark §6.5 email autolink: `<local@domain>`.
+  if (isEmailLocalChar(c1) && firstGt >= pos + 4) {
+    let atPos = -1
+    for (let j = pos + 1; j < firstGt; j += 1) {
+      const code = buf.charCodeAt(j)
+      if (code === 0x40) {
+        atPos = j
+        break
+      }
+      if (!isEmailLocalChar(code)) return -1
+    }
+    if (atPos > pos + 1 && atPos + 1 < firstGt) {
+      let labelStart = atPos + 1
+      let validDomain = true
+      for (let j = atPos + 1; j <= firstGt; j += 1) {
+        if (j === firstGt || buf[j] === '.') {
+          const len = j - labelStart
+          if (
+            len < 1 ||
+            len > 63 ||
+            !isAsciiAlnum(buf.charCodeAt(labelStart)) ||
+            !isAsciiAlnum(buf.charCodeAt(j - 1))
+          ) {
+            validDomain = false
+            break
+          }
+          labelStart = j + 1
+        } else {
+          const code = buf.charCodeAt(j)
+          if (!isAsciiAlnum(code) && code !== 0x2d) {
+            validDomain = false
+            break
+          }
+        }
+      }
+      if (validDomain) return firstGt + 1
+    }
+  }
+  return -1
+}
+
+// Parse a CommonMark §6.3 inline link destination + optional title starting right
+// after `(` inside a Phase 2 logical block `buf`. Strict CommonMark §6.3 (no
+// unangled spaces inside destinations). Returns `{ destStart, destEnd, closeParen,
+// destOverLimit, titleOverLimit }` or `null`.
+function parseInlineDestAndTitle(buf, from, limits) {
+  if (from >= limits.noCloseParenFrom) return null
+  if (limits.nextCloseParen === -1) return null
+  if (limits.nextCloseParen < from) {
+    limits.nextCloseParen = buf.indexOf(')', from)
+    if (limits.nextCloseParen === -1) {
+      if (from < limits.noCloseParenFrom) limits.noCloseParenFrom = from
+      return null
+    }
+  }
+
+  let i = from
+  let sawNewline = false
+  while (i < buf.length) {
+    const ch = buf[i]
+    if (ch === ' ' || ch === '\t') {
+      i += 1
+    } else if (ch === '\n') {
+      if (sawNewline) return null
+      sawNewline = true
+      i += 1
+    } else {
+      break
+    }
+  }
+  if (i >= buf.length) return null
+
+  // Empty `()` destination (including whitespace/single newline between parens).
+  if (buf[i] === ')') {
+    return { destStart: i, destEnd: i, closeParen: i, destOverLimit: false, titleOverLimit: false }
+  }
+
+  if (buf[i] === '<') {
+    const innerStart = i + 1
+    let closeAngle = -1
+    for (let j = innerStart; j < buf.length; j += 1) {
+      const ch = buf[j]
+      if (ch === '\\' && j + 1 < buf.length && isAsciiPunctuation(buf.charCodeAt(j + 1))) {
+        j += 1
+        continue
+      }
+      if (ch === '\n' || ch === '<') return null
+      if (ch === '>') {
+        closeAngle = j
         break
       }
     }
-    if (leadInvalid || destStart >= text.length) continue
-
-    while (nextCloseParen !== -1 && nextCloseParen < destStart) {
-      nextCloseParen = text.indexOf(')', destStart)
+    if (closeAngle === -1) return null
+    const after = findInlineCloseAfterDest(buf, closeAngle + 1, limits)
+    if (after.closeParen === -1) return null
+    return {
+      destStart: innerStart,
+      destEnd: closeAngle,
+      closeParen: after.closeParen,
+      destOverLimit: closeAngle - innerStart > MAX_LINK_DEST_LEN,
+      titleOverLimit: after.titleOverLimit,
     }
-    if (nextCloseParen === -1) break
-
-    // Scan backward to `floor`, jumping over any already-matched inline image
-    // embeds so outer links wrapping images (`[![a](img)](href)`) are preserved.
-    const savedFloor = floor
-    const open = findLinkLabelOpen(text, mid, floor, inlineEmbedSpans)
-    floor = mid + 1
-    if (open === -1) continue
-    const embed = open > 0 && text[open - 1] === '!' && !isEscapedAt(text, open - 1)
-    const labelLength = mid - open - 1
-    if (labelLength === 0 && !embed) continue
-    const labelOverLimit = labelLength > MAX_LINK_LABEL_LEN
-
-    let targetStart = destStart
-    let targetEnd = -1
-    let closeParen = -1
-    let destOverLimit = false
-    let titleOverLimit = false
-
-    if (text[destStart] === '<') {
-      // Walk to the closing unescaped `>` on the same line, honoring CommonMark
-      // backslash escapes (`\>`, `\<`, `\\`). Because every subsequent `](<` has
-      // an unescaped `<` (preceded by `(` or whitespace), walks are strictly disjoint.
-      const innerStart = destStart + 1
-      let closeAngle = -1
-      let nestedOpen = false
-      for (let i = innerStart; i < text.length; i += 1) {
-        const ch = text[i]
-        if (ch === '\\' && i + 1 < text.length && isAsciiPunctuation(text.charCodeAt(i + 1))) {
-          i += 1
-          continue
-        }
-        if (ch === '\n' || ch === '\r' || ch === '<') {
-          nestedOpen = true
-          break
-        }
-        if (ch === '>') {
-          closeAngle = i
-          break
-        }
-      }
-      if (nestedOpen || closeAngle === -1) continue
-      const destLen = closeAngle - innerStart
-      if (destLen === 0) continue
-      const afterDest = findInlineCloseAfterDest(text, closeAngle + 1)
-      if (afterDest.closeParen === -1) continue
-      closeParen = afterDest.closeParen
-      titleOverLimit = afterDest.titleOverLimit
-      targetStart = innerStart
-      targetEnd = closeAngle
-      destOverLimit = destLen > MAX_LINK_DEST_LEN
-    } else {
-      while (nextOpenParen !== -1 && nextOpenParen < destStart) {
-        nextOpenParen = text.indexOf('(', destStart)
-      }
-      while (nextBackslash !== -1 && nextBackslash < destStart) {
-        nextBackslash = text.indexOf('\\', destStart)
-      }
-      const ws = findNextWs(destStart)
-      const hasOpenBeforeClose = nextOpenParen !== -1 && nextOpenParen < nextCloseParen
-      const openInsideDest = hasOpenBeforeClose && (ws === -1 || nextOpenParen < ws)
-      const backslashInsideDest =
-        nextBackslash !== -1 &&
-        nextBackslash < nextCloseParen &&
-        (ws === -1 || nextBackslash < ws)
-
-      if (openInsideDest || backslashInsideDest) {
-        // Bounded character walk for balanced parentheses (`./guide(2026).md`) and
-        // backslash-escaped punctuation (`./guide\(1\).md`) in unangled destinations.
-        let parenDepth = 0
-        let i = destStart
-        let destEnd = -1
-        let badDest = false
-        while (i < text.length) {
-          const ch = text[i]
-          const code = ch.charCodeAt(0)
-          if (ch === '\\' && i + 1 < text.length && isAsciiPunctuation(text.charCodeAt(i + 1))) {
-            i += 2
-            if (i - destStart > MAX_LINK_DEST_LEN) {
-              destOverLimit = true
-              const tail = confirmOverLimitBalancedDest(text, i, parenDepth)
-              badDest = tail.badDest
-              destEnd = tail.destEnd
-              closeParen = tail.closeParen
-              break
-            }
-            continue
-          }
-          if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-            if (parenDepth > 0) {
-              badDest = true
-            } else {
-              destEnd = i
-            }
-            break
-          }
-          if (code < 0x20) {
-            badDest = true
-            break
-          }
-          if (ch === '(') {
-            parenDepth += 1
-            if (parenDepth > MAX_INLINE_PAREN_DEPTH) {
-              badDest = true
-              break
-            }
-          } else if (ch === ')') {
-            if (parenDepth === 0) {
-              destEnd = i
-              closeParen = i
-              break
-            }
-            parenDepth -= 1
-          }
-          i += 1
-          if (i - destStart > MAX_LINK_DEST_LEN) {
-            destOverLimit = true
-            const tail = confirmOverLimitBalancedDest(text, i, parenDepth)
-            badDest = tail.badDest
-            destEnd = tail.destEnd
-            closeParen = tail.closeParen
-            break
-          }
-        }
-        if (badDest || destEnd <= destStart) continue
-        if (closeParen === -1) {
-          const afterDest = findInlineCloseAfterDest(text, destEnd)
-          if (afterDest.closeParen === -1) continue
-          closeParen = afterDest.closeParen
-          titleOverLimit = afterDest.titleOverLimit
-        }
-        targetStart = destStart
-        targetEnd = destEnd
-        if (destEnd - destStart > MAX_LINK_DEST_LEN) destOverLimit = true
-      } else if (ws !== -1 && ws < nextCloseParen) {
-        // Whitespace occurs before the first `)` — either a destination followed by
-        // optional whitespace / CommonMark title (`./guide.md "Title"`, `'Title'`, `(Title)`)
-        // or a single-paragraph `#fragment with spaces` (preserved for compatibility).
-        while (nextHash !== -1 && nextHash < destStart) {
-          nextHash = text.indexOf('#', destStart)
-        }
-        const hashBeforeWs = nextHash !== -1 && nextHash < ws
-        const afterDest =
-          ws > destStart
-            ? findInlineCloseAfterDest(text, ws)
-            : { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
-        if (afterDest.closeParen !== -1) {
-          targetStart = destStart
-          targetEnd = ws
-          closeParen = afterDest.closeParen
-          titleOverLimit = afterDest.titleOverLimit
-          destOverLimit = ws - destStart > MAX_LINK_DEST_LEN
-        } else if (hashBeforeWs && !afterDest.sawTitleOpener) {
-          const blank = findNextBlankLine(destStart)
-          if (blank !== -1 && blank < nextCloseParen) continue
-          targetStart = destStart
-          targetEnd = nextCloseParen
-          closeParen = nextCloseParen
-          destOverLimit = nextCloseParen - destStart > MAX_LINK_DEST_LEN
-        } else {
-          continue
-        }
-      } else {
-        // Fast O(1) path: no `(`, no `\`, and no whitespace before `nextCloseParen`.
-        if (nextCloseParen === destStart) continue
-        targetStart = destStart
-        targetEnd = nextCloseParen
-        closeParen = nextCloseParen
-        destOverLimit = nextCloseParen - destStart > MAX_LINK_DEST_LEN
-      }
-    }
-
-    const end = closeParen + 1
-    if (beginsInside(skipped, open) || beginsInside(skipped, mid) || crossesBreak(syntaxBreaks, open, end)) continue
-    if (collectTails) {
-      const tailStart = mid + 2
-      while (nextTick !== -1 && nextTick < tailStart) {
-        nextTick = text.indexOf('`', tailStart)
-      }
-      if (nextTick !== -1 && nextTick < end) {
-        collectTails.push({ open, mid, tailStart, end })
-      }
-    }
-    if (labelOverLimit || destOverLimit || titleOverLimit) {
-      // Skip fragment-only constructs (`[a](#...)` / `[a](\#...)`), which have empty href.
-      if (text[targetStart] === '#' || (text[targetStart] === '\\' && text[targetStart + 1] === '#')) {
-        suppressedInlineRanges.push([open, end])
-        cursor = end
-        floor = end
-        continue
-      }
-      suppressedInlineRanges.push([open, end])
-      recordLimitViolation(
-        limitViolations,
-        { start: open, end },
-        labelOverLimit
-          ? `inline link label exceeds ${MAX_LINK_LABEL_LEN} UTF-16 code unit scanner limit`
-          : destOverLimit
-            ? `inline link destination exceeds ${MAX_LINK_DEST_LEN} UTF-16 code unit scanner limit`
-            : `inline link title exceeds ${MAX_LINK_TITLE_LEN} UTF-16 code unit scanner limit`,
-      )
-      cursor = end
-      floor = end
-      continue
-    }
-
-    const writtenTarget = text.slice(targetStart, targetEnd)
-    const { href, fragment, rawHrefLength } = decodeAndSplitDest(writtenTarget)
-    if (!href) {
-      suppressedInlineRanges.push([open, end])
-      if (embed) {
-        const embedStart = open - 1
-        while (inlineEmbedSpans.length > 0 && inlineEmbedSpans[inlineEmbedSpans.length - 1][0] >= embedStart) {
-          inlineEmbedSpans.pop()
-        }
-        inlineEmbedSpans.push([embedStart, end])
-        floor = savedFloor
-      } else {
-        floor = end
-      }
-      cursor = end
-      continue
-    }
-    if (embed) {
-      const embedStart = open - 1
-      while (inlineEmbedSpans.length > 0 && inlineEmbedSpans[inlineEmbedSpans.length - 1][0] >= embedStart) {
-        inlineEmbedSpans.pop()
-      }
-      inlineEmbedSpans.push([embedStart, end])
-      // Preserve `savedFloor` so an enclosing `[...](outer)` around this image can still locate its `[`.
-      floor = savedFloor
-    } else {
-      nonEmbedInlineRanges.push([open, end])
-      floor = end
-    }
-    inlineLinks.push({
-      syntax: 'markdown',
-      embed,
-      href,
-      fragment,
-      range: { start: open, end },
-      targetRange: { start: targetStart, end: targetStart + rawHrefLength },
-    })
-    cursor = end
   }
-  return { inlineLinks, nonEmbedInlineRanges, inlineEmbedSpans, suppressedInlineRanges }
+
+  // Unangled CommonMark §6.3 destination with balanced parentheses (`<= 32` depth)
+  // and backslash-escaped ASCII punctuation.
+  let j = i
+  let parenDepth = 0
+  let destEnd = -1
+  let closeParen = -1
+  while (j < buf.length) {
+    const ch = buf[j]
+    if (ch === '\\' && j + 1 < buf.length && isAsciiPunctuation(buf.charCodeAt(j + 1))) {
+      j += 2
+      continue
+    }
+    const code = ch.charCodeAt(0)
+    if (ch === ' ' || ch === '\t' || ch === '\n') {
+      if (parenDepth > 0) return null
+      destEnd = j
+      break
+    }
+    if (code < 0x20 || code === 0x7f) return null
+    if (ch === '(') {
+      parenDepth += 1
+      if (parenDepth > MAX_INLINE_PAREN_DEPTH) return null
+    } else if (ch === ')') {
+      if (parenDepth === 0) {
+        destEnd = j
+        closeParen = j
+        break
+      }
+      parenDepth -= 1
+    }
+    j += 1
+  }
+  if (destEnd <= i) return null
+  let titleOverLimit = false
+  if (closeParen === -1) {
+    const after = findInlineCloseAfterDest(buf, destEnd, limits)
+    if (after.closeParen === -1) return null
+    closeParen = after.closeParen
+    titleOverLimit = after.titleOverLimit
+  }
+  return {
+    destStart: i,
+    destEnd,
+    closeParen,
+    destOverLimit: destEnd - i > MAX_LINK_DEST_LEN,
+    titleOverLimit,
+  }
 }
 
-// Bounded forward scanner for reference-style Markdown link uses (`[text][ref]`,
-// `![][ref]`, `[ref][]`, `[ref]`), including outer reference links wrapping
-// inline image embeds (`[![alt](img)][ref]`). Emits at most one occurrence per
-// referenced definition anchored at the definition's own `range` and `targetRange`
-// so `targetRange` always lies inside `range` and downstream rewriters update
-// shared definitions once without overlapping byte edits.
-function scanReferenceMarkdownLinks(text, skipped, consumed, embedSpans, refDefs, beginsInside, overlaps, syntaxBreaks = null) {
-  if (refDefs.size === 0) return []
-  const usedDefs = new Map()
-  const recordUse = (refKey, embed) => {
-    if (!refDefs.has(refKey)) return
-    let uses = usedDefs.get(refKey)
-    if (!uses) {
-      uses = []
-      usedDefs.set(refKey, uses)
+// Parse a CommonMark §6.3 reference label starting right after `[` in `buf`,
+// bounded by `MAX_LINK_LABEL_LEN` logical characters. Returns `{ close, label }` or null.
+function parseRefLabelAt(buf, start) {
+  const maxEnd = Math.min(buf.length, start + MAX_LINK_LABEL_LEN + 1)
+  for (let i = start; i < maxEnd; i += 1) {
+    const ch = buf[i]
+    if (ch === '\\' && i + 1 < buf.length && isAsciiPunctuation(buf.charCodeAt(i + 1))) {
+      if (i + 2 - start > MAX_LINK_LABEL_LEN + 1) return null
+      i += 1
+      continue
     }
-    uses.push({ embed })
-  }
-
-  let cursor = 0
-  let prevClose = -1
-  let lineStart = 0
-  let nextLf = text.indexOf('\n')
-  let nextCr = text.indexOf('\r')
-  const lineStartFor = (pos) => {
-    while (true) {
-      if (nextLf !== -1 && nextLf < lineStart) nextLf = text.indexOf('\n', lineStart)
-      if (nextCr !== -1 && nextCr < lineStart) nextCr = text.indexOf('\r', lineStart)
-      const eol =
-        nextCr !== -1 && (nextLf === -1 || nextCr < nextLf) ? nextCr : nextLf
-      if (eol === -1 || eol >= pos) break
-      lineStart = text[eol] === '\r' && text[eol + 1] === '\n' ? eol + 2 : eol + 1
+    if (ch === '[') return null
+    if (ch === ']') {
+      if (i - start > MAX_LINK_LABEL_LEN) return null
+      return { close: i, label: buf.slice(start, i) }
     }
-    return lineStart
   }
+  return null
+}
 
-  while (cursor < text.length) {
-    const close = text.indexOf(']', cursor)
-    if (close === -1) break
-    cursor = close + 1
-    if (isEscapedAt(text, close)) continue
-    // Skip `]` inside an already-matched inline image embed without advancing `prevClose`
-    // so an enclosing `[![alt](img)][ref]` can locate its outer opening `[`.
-    if (beginsInside(embedSpans, close)) continue
+function hasUnescapedBracket(buf, start, end) {
+  for (let i = start; i < end; i += 1) {
+    const ch = buf[i]
+    if (ch === '\\' && i + 1 < end && isAsciiPunctuation(buf.charCodeAt(i + 1))) {
+      i += 1
+      continue
+    }
+    if (ch === '[' || ch === ']') return true
+  }
+  return false
+}
 
-    const minOpen = Math.max(prevClose + 1, close - 1 - MAX_LINK_LABEL_LEN)
-    const open = findLinkLabelOpen(text, close, minOpen, embedSpans)
-    prevClose = close
-    if (open === -1) continue
+// Zero-backtracking wikilink matcher (`[[target#frag|alias]]`) at `buf[pos..]`
+// where `buf[pos] === '[' && buf[pos + 1] === '['`.
+function matchWikilinkAt(buf, pos, limits) {
+  if (limits.nextDoubleClose === -1) return null
+  if (limits.nextDoubleClose < pos + 2) {
+    limits.nextDoubleClose = buf.indexOf(']]', pos + 2)
+    if (limits.nextDoubleClose === -1) return null
+  }
+  let i = pos + 2
+  const targetStart = i
+  while (i < buf.length) {
+    const ch = buf[i]
+    if (ch === '[' || ch === ']' || ch === '|' || ch === '#' || ch === '^') break
+    i += 1
+  }
+  const targetEnd = i
+  if (targetEnd === targetStart) return null
+  let fragStart = i
+  let fragEnd = i
+  if (i < buf.length && (buf[i] === '#' || buf[i] === '^')) {
+    i += 1
+    while (i < buf.length) {
+      const ch = buf[i]
+      if (ch === '[' || ch === ']' || ch === '|') break
+      i += 1
+    }
+    fragEnd = i
+  }
+  if (i < buf.length && buf[i] === '|') {
+    i += 1
+    while (i < buf.length) {
+      const ch = buf[i]
+      if (ch === '[' || ch === ']') break
+      i += 1
+    }
+  }
+  if (i + 1 < buf.length && buf[i] === ']' && buf[i + 1] === ']') {
+    return {
+      end: i + 2,
+      targetStart,
+      targetEnd,
+      href: buf.slice(targetStart, targetEnd).trim(),
+      fragment: fragEnd > fragStart ? buf.slice(fragStart, fragEnd) : '',
+    }
+  }
+  return null
+}
 
-    const embed = open > 0 && text[open - 1] === '!' && !isEscapedAt(text, open - 1)
-    const label1 = text.slice(open + 1, close)
+// Single-pass left-to-right CommonMark 0.31.2 Appendix A Phase 2 inline scanner
+// over one logical inline block (`{ segments: [[rawStart, rawEnd], ...] }`).
+// Resolves §2.4 backslash escapes, §6.1 code spans, §6.5 URI/email autolinks,
+// §6.6 inline raw HTML, wikilinks, and §6.3 inline/full/collapsed/shortcut links
+// and embeds with a real bracket stack and exact original-source UTF-16 offset mapping.
+function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets, usedDefs, found, limitViolations) {
+  const segments = block.segments
+  if (segments.length === 0) return
 
-    // Full (`[text][ref]`, `![][ref]`, multiline `[text][a\nb]`) or collapsed (`[ref][]`) reference link.
-    if (text[close + 1] === '[') {
-      const maxSecond = Math.min(text.length, close + 2 + MAX_LINK_LABEL_LEN + 1)
-      let close2 = -1
-      let sawNl2 = false
-      let nonWsSinceNl2 = false
-      for (let i = close + 2; i < maxSecond; i += 1) {
-        const ch = text[i]
-        if (ch === '\\' && i + 1 < maxSecond && isAsciiPunctuation(text.charCodeAt(i + 1))) {
-          nonWsSinceNl2 = true
-          i += 1
-          continue
+  let buf
+  let segBufStarts = null
+  const singleSeg = segments.length === 1
+  const singleStart = segments[0][0]
+  if (singleSeg) {
+    buf = text.slice(singleStart, segments[0][1])
+  } else {
+    const parts = new Array(segments.length)
+    segBufStarts = new Array(segments.length)
+    let acc = 0
+    for (let i = 0; i < segments.length; i += 1) {
+      const [s, e] = segments[i]
+      segBufStarts[i] = acc
+      parts[i] = text.slice(s, e)
+      acc += e - s + 1
+    }
+    buf = parts.join('\n')
+  }
+  if (buf.length === 0) return
+
+  // Fast skip when block has no link/wikilink openers (`[`): no links can exist here.
+  if (buf.indexOf('[') === -1) return
+
+  const mapStart = singleSeg
+    ? (b) => singleStart + b
+    : (b) => {
+        let lo = 0
+        let hi = segBufStarts.length - 1
+        let idx = 0
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1
+          if (segBufStarts[mid] <= b) {
+            idx = mid
+            lo = mid + 1
+          } else {
+            hi = mid - 1
+          }
         }
-        if (ch === '[') break
-        if (ch === ']') {
-          close2 = i
-          break
-        }
-        if (ch === '\n' || ch === '\r') {
-          if (sawNl2 && !nonWsSinceNl2) break
-          sawNl2 = true
-          nonWsSinceNl2 = false
-          if (ch === '\r' && i + 1 < maxSecond && text[i + 1] === '\n') i += 1
-        } else if (ch !== ' ' && ch !== '\t') {
-          nonWsSinceNl2 = true
-        }
+        const [rs, re] = segments[idx]
+        const offsetInSeg = b - segBufStarts[idx]
+        return offsetInSeg <= re - rs ? rs + offsetInSeg : re
       }
-      if (close2 !== -1) {
-        const label2 = text.slice(close + 2, close2)
-        const hasLabel1 = label1.trim().length > 0
-        const hasLabel2 = label2.trim().length > 0
-        if (hasLabel1 || (embed && hasLabel2)) {
-          const refKey = normalizeRefLabel(hasLabel2 ? label2 : label1)
-          const useStart = open
-          const useEnd = close2 + 1
-          if (
-            refDefs.has(refKey) &&
-            !beginsInside(skipped, useStart) &&
-            !beginsInside(skipped, close) &&
-            !beginsInside(embedSpans, useStart) &&
-            !beginsInside(embedSpans, useEnd - 1) &&
-            !overlaps(consumed, useStart, useEnd) &&
-            !crossesBreak(syntaxBreaks, useStart, useEnd)
-          ) {
-            recordUse(refKey, embed)
-            cursor = close2 + 1
-            prevClose = close2
+  const mapEnd = (b) => (b > 0 ? mapStart(b - 1) + 1 : mapStart(0))
+
+  // Pre-index all contiguous backtick runs in `buf` once (O(buf.length)) so every
+  // §6.1 code-span closing lookup is O(1) amortized while preserving raw `\` inside spans.
+  let backtickByLen = null
+  let backtickCursors = null
+  if (buf.indexOf('`') !== -1) {
+    backtickByLen = new Map()
+    backtickCursors = new Map()
+    const runRe = /`+/g
+    let m
+    while ((m = runRe.exec(buf))) {
+      const len = m[0].length
+      let list = backtickByLen.get(len)
+      if (!list) {
+        list = []
+        backtickByLen.set(len, list)
+      }
+      list.push(m.index)
+    }
+  }
+
+  const limits = {
+    nextGt: -2,
+    nextCommentEnd: -2,
+    nextPiEnd: -2,
+    nextCdataEnd: -2,
+    nextCloseParen: -2,
+    nextDoubleClose: -2,
+    nextBacktick: -2,
+    nextLt: -2,
+    noDQuoteFrom: buf.length,
+    noSQuoteFrom: buf.length,
+    noCloseParenFrom: buf.length,
+    failedAttrPos: null,
+  }
+
+  // `bracketStack` frames record `emitsCheckpoint` into `blockEmits`. Because
+  // bracket pairing is strictly LIFO, every emit created inside `[openPos, pos]`
+  // lies at indices `[opener.emitsCheckpoint .. blockEmits.length - 1]`.
+  const bracketStack = [] // { openBracketPos, isImage, active, emitsCheckpoint }
+  const blockEmits = []
+
+  const deactivateEnclosingLinks = () => {
+    for (let k = bracketStack.length - 1; k >= 0; k -= 1) {
+      if (!bracketStack[k].isImage) {
+        if (!bracketStack[k].active) break
+        bracketStack[k].active = false
+      }
+    }
+  }
+
+  const dropWikisFromCheckpoint = (checkpoint) => {
+    let write = checkpoint
+    for (let k = checkpoint; k < blockEmits.length; k += 1) {
+      if (blockEmits[k].kind !== 'wiki') {
+        blockEmits[write] = blockEmits[k]
+        write += 1
+      }
+    }
+    blockEmits.length = write
+  }
+
+  const hasSpanCrossingWikiClose = (innerStart, closePos) => {
+    // Reject a candidate `[[...]]` whose closing `]]` falls inside a CommonMark
+    // §6.1 code span or §6.5/§6.6 inline HTML/autolink opened inside the wikilink.
+    let k = innerStart
+    while (k < closePos) {
+      const ch = buf[k]
+      if (ch === '\\' && k + 1 < closePos && isAsciiPunctuation(buf.charCodeAt(k + 1))) {
+        k += 2
+        continue
+      }
+      if (ch === '`') {
+        let runEnd = k + 1
+        while (runEnd < buf.length && buf[runEnd] === '`') runEnd += 1
+        const openLen = runEnd - k
+        const list = backtickByLen?.get(openLen)
+        if (list) {
+          let c = backtickCursors.get(openLen) ?? 0
+          while (c < list.length && list[c] < runEnd) c += 1
+          if (c < list.length) {
+            const spanEnd = list[c] + openLen
+            if (spanEnd > closePos) return true
+            k = spanEnd
             continue
           }
         }
-      }
-    }
-
-    // Shortcut reference (`[ref]`, `![ref]`). Check map membership first so
-    // non-reference brackets skip line-prefix and range checks in O(1).
-    if (!label1.trim()) continue
-    const refKey = normalizeRefLabel(label1)
-    if (!refDefs.has(refKey)) continue
-
-    // Per CommonMark §6.5, only an immediately adjacent `[` or `(` disqualifies
-    // a shortcut reference; horizontal whitespace (`[a] [b]`, `[a] (note)`) does not.
-    if (text[close + 1] === '[' || text[close + 1] === '(') continue
-
-    // Ignore GFM §5.3 task-list checkboxes (`- [ ]`, `- [x]`, `1. [X]`, `> - [x]`).
-    if (!embed && (label1 === ' ' || label1 === 'x' || label1 === 'X')) {
-      const ls = lineStartFor(open)
-      const after = text[close + 1]
-      if (
-        isTaskCheckboxPrefix(text, ls, open) &&
-        (after === undefined || after === ' ' || after === '\t' || after === '\r' || after === '\n')
-      ) {
+        k = runEnd
         continue
       }
+      if (ch === '<') {
+        const htmlEnd = matchInlineHtmlOrAutolinkEnd(buf, k, limits)
+        if (htmlEnd !== -1) {
+          if (htmlEnd > closePos) return true
+          k = htmlEnd
+          continue
+        }
+      }
+      k += 1
     }
-
-    const useStart = open
-    const useEnd = close + 1
-    if (
-      !beginsInside(skipped, useStart) &&
-      !beginsInside(skipped, close) &&
-      !beginsInside(embedSpans, useStart) &&
-      !beginsInside(embedSpans, useEnd - 1) &&
-      !overlaps(consumed, useStart, useEnd) &&
-      !crossesBreak(syntaxBreaks, useStart, useEnd)
-    ) {
-      recordUse(refKey, embed)
-    }
+    return false
   }
 
-  const emitted = []
-  for (const [refKey, uses] of usedDefs) {
-    const def = refDefs.get(refKey)
-    emitted.push({
-      syntax: 'markdown',
-      embed: uses.every((u) => u.embed),
-      href: def.href,
-      fragment: def.fragment,
-      range: { ...def.defRange },
-      targetRange: { ...def.targetRange },
+  const tryMatchWikilink = (wStart, embed) => {
+    const wiki = matchWikilinkAt(buf, wStart, limits)
+    if (!wiki) return -1
+    const closePos = wiki.end - 2
+    let hasSpecial = false
+    if (backtickByLen && limits.nextBacktick !== -1) {
+      if (limits.nextBacktick < wStart + 2) limits.nextBacktick = buf.indexOf('`', wStart + 2)
+      if (limits.nextBacktick !== -1 && limits.nextBacktick < closePos) hasSpecial = true
+    }
+    if (!hasSpecial && limits.nextLt !== -1) {
+      if (limits.nextLt < wStart + 2) limits.nextLt = buf.indexOf('<', wStart + 2)
+      if (limits.nextLt !== -1 && limits.nextLt < closePos) hasSpecial = true
+    }
+    if (hasSpecial && hasSpanCrossingWikiClose(wStart + 2, closePos)) return -1
+    // Yield to CommonMark inline/full-ref links like `[[literal]](./missing.md)` or `[[literal]][r]`.
+    if (buf[wiki.end] === '(' && parseInlineDestAndTitle(buf, wiki.end + 1, limits) !== null) {
+      return -1
+    }
+    if (buf[wiki.end] === '[' && seenRefKeys.size > 0) {
+      const ref2 = parseRefLabelAt(buf, wiki.end + 1)
+      if (ref2 && ref2.label.trim().length > 0 && seenRefKeys.has(normalizeRefLabel(ref2.label))) {
+        return -1
+      }
+    }
+    blockEmits.push({
+      kind: 'wiki',
+      embed,
+      wStart,
+      wEnd: wiki.end,
+      targetStart: wiki.targetStart,
+      targetEnd: wiki.targetEnd,
+      href: wiki.href,
+      fragment: wiki.fragment,
     })
+    return wiki.end
   }
-  return emitted
+
+  let pos = 0
+  while (pos < buf.length) {
+    const ch = buf[pos]
+
+    // 1. CommonMark §2.4 backslash escape of ASCII punctuation.
+    if (ch === '\\' && pos + 1 < buf.length && isAsciiPunctuation(buf.charCodeAt(pos + 1))) {
+      pos += 2
+      continue
+    }
+
+    // 2. CommonMark §6.1 inline code span (same precedence as §6.5 autolink & §6.6 raw HTML).
+    if (ch === '`') {
+      let runEnd = pos + 1
+      while (runEnd < buf.length && buf[runEnd] === '`') runEnd += 1
+      const openLen = runEnd - pos
+      const list = backtickByLen?.get(openLen)
+      if (list) {
+        let c = backtickCursors.get(openLen) ?? 0
+        while (c < list.length && list[c] < runEnd) c += 1
+        if (c < list.length) {
+          const closeStart = list[c]
+          backtickCursors.set(openLen, c + 1)
+          pos = closeStart + openLen
+          continue
+        }
+        backtickCursors.set(openLen, list.length)
+      }
+      pos = runEnd
+      continue
+    }
+
+    // 3. CommonMark §6.5 angle autolink or §6.6 inline raw HTML construct.
+    if (ch === '<') {
+      const end = matchInlineHtmlOrAutolinkEnd(buf, pos, limits)
+      if (end !== -1) {
+        pos = end
+        continue
+      }
+      pos += 1
+      continue
+    }
+
+    // 4. Image opener `![` or embed wikilink `![[target]]`.
+    if (ch === '!' && pos + 1 < buf.length && buf[pos + 1] === '[') {
+      if (pos + 2 < buf.length && buf[pos + 2] === '[') {
+        const wEnd = tryMatchWikilink(pos + 1, true)
+        if (wEnd !== -1) {
+          pos = wEnd
+          continue
+        }
+      }
+      bracketStack.push({ openBracketPos: pos + 1, isImage: true, active: true, emitsCheckpoint: blockEmits.length })
+      pos += 2
+      continue
+    }
+
+    // 5. Link opener `[` or wikilink `[[target]]`.
+    if (ch === '[') {
+      if (pos + 1 < buf.length && buf[pos + 1] === '[') {
+        const wEnd = tryMatchWikilink(pos, false)
+        if (wEnd !== -1) {
+          pos = wEnd
+          continue
+        }
+      }
+      bracketStack.push({ openBracketPos: pos, isImage: false, active: true, emitsCheckpoint: blockEmits.length })
+      pos += 1
+      continue
+    }
+
+    // 6. CommonMark §6.3 closing bracket `]` (`lookForLinkOrImage`).
+    if (ch === ']') {
+      if (bracketStack.length === 0) {
+        pos += 1
+        continue
+      }
+      const opener = bracketStack.pop()
+      if (!opener.active) {
+        pos += 1
+        continue
+      }
+      const openPos = opener.openBracketPos
+      const contentStart = openPos + 1
+      const embed = opener.isImage
+
+      // 6a. Inline link or image `[text](dest "title")`.
+      if (pos + 1 < buf.length && buf[pos + 1] === '(') {
+        const parsed = parseInlineDestAndTitle(buf, pos + 2, limits)
+        if (parsed) {
+          const end = parsed.closeParen + 1
+          const labelOverLimit = pos - contentStart > MAX_LINK_LABEL_LEN
+          const origRange = { start: mapStart(openPos), end: mapEnd(end) }
+          if (embed) {
+            // CommonMark §6.4 flattens image descriptions to plain-text `alt`:
+            // nested links, images, and wikilinks inside a resolved image are not rendered.
+            blockEmits.length = opener.emitsCheckpoint
+          } else {
+            dropWikisFromCheckpoint(opener.emitsCheckpoint)
+            deactivateEnclosingLinks()
+          }
+
+          if (labelOverLimit || parsed.destOverLimit || parsed.titleOverLimit) {
+            // Skip empty-destination and fragment-only constructs (`[a](<>)`, `[a](#...)`).
+            if (
+              parsed.destEnd > parsed.destStart &&
+              buf[parsed.destStart] !== '#' &&
+              !(buf[parsed.destStart] === '\\' && buf[parsed.destStart + 1] === '#')
+            ) {
+              blockEmits.push({
+                kind: 'limit',
+                range: origRange,
+                detail: labelOverLimit
+                  ? `inline link label exceeds ${MAX_LINK_LABEL_LEN} UTF-16 code unit scanner limit`
+                  : parsed.destOverLimit
+                    ? `inline link destination exceeds ${MAX_LINK_DEST_LEN} UTF-16 code unit scanner limit`
+                    : `inline link title exceeds ${MAX_LINK_TITLE_LEN} UTF-16 code unit scanner limit`,
+              })
+            }
+          } else if (parsed.destEnd > parsed.destStart) {
+            const writtenTarget = buf.slice(parsed.destStart, parsed.destEnd)
+            const { href, fragment, rawHrefLength } = decodeAndSplitDest(writtenTarget)
+            if (href) {
+              blockEmits.push({
+                kind: 'inline',
+                link: {
+                  syntax: 'markdown',
+                  embed,
+                  href,
+                  fragment,
+                  range: origRange,
+                  targetRange: {
+                    start: mapStart(parsed.destStart),
+                    end: rawHrefLength > 0 ? mapEnd(parsed.destStart + rawHrefLength) : mapStart(parsed.destStart),
+                  },
+                },
+              })
+            }
+          }
+          pos = end
+          continue
+        }
+        // Invalid `(` syntax (`[a](note text)`, `[a](#x y)`) falls through to shortcut `[a]`.
+      }
+
+      // 6b. Full (`[text][label]`) or collapsed (`[label][]`) reference link/image.
+      if (pos + 1 < buf.length && buf[pos + 1] === '[') {
+        if (seenRefKeys.size > 0) {
+          const ref2 = parseRefLabelAt(buf, pos + 2)
+          if (ref2) {
+            const isCollapsed = ref2.close === pos + 2
+            let matchedKey = null
+            if (isCollapsed) {
+              const labelLen = pos - contentStart
+              if (labelLen > 0 && labelLen <= MAX_LINK_LABEL_LEN && !hasUnescapedBracket(buf, contentStart, pos)) {
+                const label1 = buf.slice(contentStart, pos)
+                if (label1.trim().length > 0) {
+                  const key = normalizeRefLabel(label1)
+                  if (seenRefKeys.has(key)) matchedKey = key
+                }
+              }
+            } else if (ref2.label.trim().length > 0) {
+              const key = normalizeRefLabel(ref2.label)
+              if (seenRefKeys.has(key)) matchedKey = key
+            }
+            if (matchedKey) {
+              if (embed) {
+                blockEmits.length = opener.emitsCheckpoint
+              } else {
+                dropWikisFromCheckpoint(opener.emitsCheckpoint)
+                deactivateEnclosingLinks()
+              }
+              if (refDefs.has(matchedKey)) {
+                blockEmits.push({ kind: 'ref', refKey: matchedKey, embed })
+              }
+              pos = ref2.close + 1
+              continue
+            }
+          }
+        }
+        // Per CommonMark §6.3, an immediately adjacent `[` (`[a][not-defined]`,
+        // `[a][\n]`, `[a][ ]`, `[a][b](./c.md)`) disqualifies shortcut fallback for `[a]`.
+        pos += 1
+        continue
+      }
+
+      // 6c. Shortcut reference link or image (`[label]`, `![label]`).
+      if (seenRefKeys.size > 0) {
+        const labelLen = pos - contentStart
+        if (labelLen > 0 && labelLen <= MAX_LINK_LABEL_LEN && !hasUnescapedBracket(buf, contentStart, pos)) {
+          const label1 = buf.slice(contentStart, pos)
+          if (label1.trim().length > 0) {
+            const key = normalizeRefLabel(label1)
+            if (seenRefKeys.has(key) && (embed || !taskCheckboxOffsets.has(mapStart(openPos)))) {
+              if (embed) {
+                blockEmits.length = opener.emitsCheckpoint
+              } else {
+                dropWikisFromCheckpoint(opener.emitsCheckpoint)
+                deactivateEnclosingLinks()
+              }
+              if (refDefs.has(key)) {
+                blockEmits.push({ kind: 'ref', refKey: key, embed })
+              }
+            }
+          }
+        }
+      }
+      pos += 1
+      continue
+    }
+
+    pos += 1
+  }
+
+  for (const emit of blockEmits) {
+    if (emit.kind === 'inline') {
+      found.push(emit.link)
+    } else if (emit.kind === 'ref') {
+      let uses = usedDefs.get(emit.refKey)
+      if (!uses) {
+        uses = []
+        usedDefs.set(emit.refKey, uses)
+      }
+      uses.push({ embed: emit.embed })
+    } else if (emit.kind === 'wiki') {
+      found.push({
+        syntax: 'wikilink',
+        embed: emit.embed,
+        href: emit.href,
+        fragment: emit.fragment,
+        range: { start: mapStart(emit.wStart), end: mapEnd(emit.wEnd) },
+        targetRange: { start: mapStart(emit.targetStart), end: mapEnd(emit.targetEnd) },
+      })
+    } else if (emit.kind === 'limit') {
+      recordLimitViolation(limitViolations, emit.range, emit.detail)
+    }
+  }
 }
 
 function frontMatterEnd(text) {
@@ -2861,263 +3448,28 @@ export function unclosedFenceAtEnd(raw) {
   return openFence ? { char: openFence.char, length: openFence.length, indent: openFence.indent } : null
 }
 
-// Regions whose text is never read as a link: block-level regions (front matter,
-// fenced code, and HTML block types 1–7) plus inline code spans, paired with the
-// unified block-pass reference definitions. Offsets index the text as read, with
-// no newline normalization.
-function unscannedRegionsAndRefDefs(text, limitViolations) {
-  const bodyStart = frontMatterEnd(text)
-  const scanned = scanBlocksAndRefDefs(text, bodyStart, limitViolations)
-  const blockRanges = bodyStart > 0 ? [[0, bodyStart], ...scanned.fenceRanges] : [...scanned.fenceRanges]
-  for (const hr of scanned.htmlRanges) blockRanges.push(hr)
-  const syntaxBreaks = normalizeSyntaxBreaks(scanned.inlineBreaks)
-  const ranges = [...blockRanges]
-
-  // Inline code between unscanned block ranges, reference definitions, and
-  // recognized block/table-cell boundaries. Share ONE monotone backtick cursor,
-  // apply CommonMark §6.1 opening-backtick escape rules, keep parsed inline-link
-  // destination/title backticks out of code-span pairing when the enclosing link
-  // is not suppressed by a prior code span, and skip barrier sorting when no
-  // backticks exist.
-  const runRe = /`+/g
-  runRe.lastIndex = bodyStart
-  let nextRun = runRe.exec(text)
-  if (nextRun) {
-    let candidateTails = []
-    if (text.indexOf('](', bodyStart) !== -1) {
-      const blockAndDefSkipped = mergeSortedRanges(
-        scanned.defRanges.length > 0 ? [...blockRanges, ...scanned.defRanges] : blockRanges,
-      )
-      scanInlineMarkdownLinks(text, blockAndDefSkipped, rangeContains, null, syntaxBreaks, candidateTails)
-      if (candidateTails.length > 1) {
-        candidateTails.sort((a, b) => a.tailStart - b.tailStart || a.open - b.open)
-      }
-    }
-    const barrierInput = []
-    for (const r of blockRanges) {
-      if (r[0] >= bodyStart) barrierInput.push(r)
-    }
-    for (const r of scanned.defRanges) {
-      if (r[0] >= bodyStart) barrierInput.push(r)
-    }
-    for (const r of syntaxBreaks) {
-      if (r[0] >= bodyStart) barrierInput.push(r)
-    }
-    barrierInput.sort((a, b) => a[0] - b[0] || a[1] - b[1])
-    barrierInput.push([text.length, text.length])
-    const blankRe = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)/g
-    let nextBlank = null
-    let blankScannedTo = bodyStart
-    const findBlankAtOrAfter = (pos) => {
-      if (nextBlank && nextBlank.index >= pos) return nextBlank.index
-      if (blankScannedTo >= text.length) return -1
-      blankRe.lastIndex = Math.max(pos, blankScannedTo)
-      nextBlank = blankRe.exec(text)
-      if (nextBlank) {
-        blankScannedTo = nextBlank.index + 1
-        return nextBlank.index
-      }
-      blankScannedTo = text.length
-      return -1
-    }
-    const tailCursor = { idx: 0 }
-    let segmentStart = bodyStart
-    for (const [blockStart, blockEnd] of barrierInput) {
-      if (segmentStart < blockStart) {
-        if (nextRun && nextRun.index < segmentStart) {
-          runRe.lastIndex = segmentStart
-          nextRun = runRe.exec(text)
-        }
-        if (!nextRun) break
-        if (nextRun.index < blockStart) {
-          nextRun = inlineCodeRanges(
-            text,
-            segmentStart,
-            blockStart,
-            ranges,
-            runRe,
-            nextRun,
-            findBlankAtOrAfter,
-            candidateTails,
-            tailCursor,
-          )
-        }
-      }
-      segmentStart = Math.max(segmentStart, blockEnd)
-    }
-  }
-  return {
-    allRanges: ranges.sort((a, b) => a[0] - b[0]),
-    refDefs: scanned.refDefs,
-    defRanges: scanned.defRanges,
-    syntaxBreaks,
-  }
-}
-
-// Monotone inline-code scanner across `[from, to)` using shared document-wide
-// backtick and blank-line cursors, honoring CommonMark §6.1 backslash-escaped
-// opening backticks and excluding backticks inside live inline-link tails
-// (`(dest "title")`) whose link label was not killed by an earlier code span.
-// Returns the next unread backtick match (at or after `to`).
-function inlineCodeRanges(text, from, to, ranges, runRe, nextRun, findBlankAtOrAfter, candidateTails, tailCursor) {
-  while (nextRun && nextRun.index < to) {
-    const blankIdx = findBlankAtOrAfter(nextRun.index)
-    const paragraphEnd = Math.min(to, blankIdx !== -1 ? blankIdx : text.length)
-
-    const runs = []
-    const byLen = new Map()
-    while (nextRun && nextRun.index < paragraphEnd) {
-      const len = nextRun[0].length
-      const idx = runs.length
-      runs.push({ start: nextRun.index, end: nextRun.index + len, len })
-      let list = byLen.get(len)
-      if (!list) {
-        list = []
-        byLen.set(len, list)
-      }
-      list.push(idx)
-      nextRun = runRe.exec(text)
-    }
-    if (runs.length >= 2) {
-      const codeSpans = []
-      const runConsumed = candidateTails.length > 0 ? new Uint8Array(runs.length) : null
-      if (runConsumed) {
-        while (tailCursor.idx < candidateTails.length && candidateTails[tailCursor.idx].end <= runs[0].start) {
-          tailCursor.idx += 1
-        }
-      }
-      const cursors = new Map()
-      let i = 0
-      while (i < runs.length) {
-        if (runConsumed) {
-          const curRunStart = runs[i].start
-          while (tailCursor.idx < candidateTails.length && candidateTails[tailCursor.idx].tailStart <= curRunStart) {
-            const t = candidateTails[tailCursor.idx]
-            tailCursor.idx += 1
-            if (t.end <= curRunStart) continue
-            if (!rangeContains(codeSpans, t.open) && !rangeContains(codeSpans, t.mid)) {
-              // Binary search for first run at or after `t.tailStart` and mark all runs in `[t.tailStart, t.end)`.
-              let lo = i
-              let hi = runs.length - 1
-              let firstR = runs.length
-              while (lo <= hi) {
-                const mid = (lo + hi) >>> 1
-                if (runs[mid].start >= t.tailStart) {
-                  firstR = mid
-                  hi = mid - 1
-                } else {
-                  lo = mid + 1
-                }
-              }
-              for (let r = firstR; r < runs.length && runs[r].start < t.end; r += 1) {
-                runConsumed[r] = 1
-              }
-            }
-          }
-          if (runConsumed[i]) {
-            i += 1
-            continue
-          }
-        }
-        let openStart = runs[i].start
-        let openLen = runs[i].len
-        if (isEscapedAt(text, openStart)) {
-          if (openLen === 1) {
-            i += 1
-            continue
-          }
-          openStart += 1
-          openLen -= 1
-        }
-        const list = byLen.get(openLen)
-        if (!list) {
-          i += 1
-          continue
-        }
-        let c = cursors.get(openLen) ?? 0
-        while (c < list.length && (list[c] <= i || (runConsumed && runConsumed[list[c]]))) c += 1
-        if (c < list.length) {
-          const j = list[c]
-          const span = [openStart, runs[j].end]
-          ranges.push(span)
-          codeSpans.push(span)
-          cursors.set(openLen, c + 1)
-          i = j + 1
-        } else {
-          cursors.set(openLen, list.length)
-          i += 1
-        }
-      }
-    }
-  }
-  return nextRun
-}
-
 function scanMarkdownLinksDetailed(raw) {
   const text = String(raw ?? '')
   const found = []
-  const wikiRanges = []
   const limitViolations = []
-  const { allRanges, refDefs, defRanges, syntaxBreaks } = unscannedRegionsAndRefDefs(text, limitViolations)
-  const skipped = mergeSortedRanges(allRanges)
+  const bodyStart = frontMatterEnd(text)
+  const { refDefs, seenRefKeys, taskCheckboxOffsets, inlineBlocks } = scanBlocksAndRefDefs(text, bodyStart, limitViolations)
+  const usedDefs = new Map()
 
-  // Recognize inline Markdown links (and closed over-limit / fragment-only inline links)
-  // before scanning wikilinks so `[[target]]` inside a recognized Markdown title or
-  // destination never suppresses the enclosing link or its strict-mode diagnostics.
-  // Exclude reference definition spans so inline markup inside definition titles is ignored.
-  const inlineSkipped = defRanges.length > 0 ? mergeSortedRanges([...allRanges, ...defRanges]) : skipped
-  const { inlineLinks, nonEmbedInlineRanges, inlineEmbedSpans, suppressedInlineRanges } = scanInlineMarkdownLinks(
-    text,
-    inlineSkipped,
-    rangeContains,
-    limitViolations,
-    syntaxBreaks,
-  )
-  for (const link of inlineLinks) found.push(link)
-
-  const inlineAndDefInput = []
-  for (const r of nonEmbedInlineRanges) inlineAndDefInput.push(r)
-  for (const r of inlineEmbedSpans) inlineAndDefInput.push(r)
-  for (const r of suppressedInlineRanges) inlineAndDefInput.push(r)
-  for (const r of defRanges) inlineAndDefInput.push(r)
-  const inlineAndDefRanges = mergeSortedRanges(inlineAndDefInput)
-
-  for (const m of text.matchAll(WIKILINK_RE)) {
-    const start = m.index
-    const end = start + m[0].length
-    if (rangeContains(skipped, start) || rangeOverlaps(inlineAndDefRanges, start, end) || crossesBreak(syntaxBreaks, start, end)) {
-      continue
-    }
-    wikiRanges.push([start, end])
-    found.push({
-      syntax: 'wikilink',
-      embed: text[start - 1] === '!' && !isEscapedAt(text, start - 1),
-      href: m[1].trim(),
-      fragment: m[2] ?? '',
-      range: { start, end },
-      targetRange: { start: start + 2, end: start + 2 + m[1].length },
-    })
+  for (const block of inlineBlocks) {
+    scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets, usedDefs, found, limitViolations)
   }
 
-  if (refDefs.size > 0) {
-    const consumedInput = []
-    for (const r of wikiRanges) consumedInput.push(r)
-    for (const r of nonEmbedInlineRanges) consumedInput.push(r)
-    for (const r of suppressedInlineRanges) consumedInput.push(r)
-    for (const r of defRanges) consumedInput.push(r)
-    const consumed = mergeSortedRanges(consumedInput)
-    const mergedEmbedSpans = mergeSortedRanges(inlineEmbedSpans)
-    const refLinks = scanReferenceMarkdownLinks(
-      text,
-      skipped,
-      consumed,
-      mergedEmbedSpans,
-      refDefs,
-      rangeContains,
-      rangeOverlaps,
-      syntaxBreaks,
-    )
-    for (const link of refLinks) found.push(link)
+  for (const [refKey, uses] of usedDefs) {
+    const def = refDefs.get(refKey)
+    found.push({
+      syntax: 'markdown',
+      embed: uses.every((u) => u.embed),
+      href: def.href,
+      fragment: def.fragment,
+      range: { ...def.defRange },
+      targetRange: { ...def.targetRange },
+    })
   }
 
   found.sort((a, b) => a.range.start - b.range.start)

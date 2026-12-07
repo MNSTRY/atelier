@@ -45,22 +45,27 @@ function isWindowsDrivePath(value) {
   return /^[A-Za-z]:[\\/]/.test(String(value ?? ''))
 }
 
-function isWindowsUncPath(value) {
-  return /^\\\\[^\\/]+\\[^\\/]+/.test(String(value ?? ''))
+function isBackslashUncPath(value) {
+  return /^\\\\[^\\/]+[\\/][^\\/]+/.test(String(value ?? ''))
 }
 
 function isForwardSlashUncPath(value) {
-  return /^\/\/[^\\/]+\/[^\\/]+/.test(String(value ?? ''))
+  return /^\/\/[^\\/]+[\\/][^\\/]+/.test(String(value ?? ''))
+}
+
+function isWindowsUncPath(value) {
+  const s = String(value ?? '')
+  return isBackslashUncPath(s) || (isForwardSlashUncPath(s) && s.includes('\\'))
 }
 
 function isAbsoluteRoot(value) {
   const s = String(value ?? '')
-  return s.startsWith('/') || isWindowsDrivePath(s) || isWindowsUncPath(s)
+  return s.startsWith('/') || isWindowsDrivePath(s) || isBackslashUncPath(s)
 }
 
 function normalizePathForMatch(value, windows) {
   const s = String(value ?? '')
-  if (isWindowsUncPath(s) || (windows && isForwardSlashUncPath(s))) {
+  if (isBackslashUncPath(s) || (windows && isForwardSlashUncPath(s))) {
     return '//' + s.slice(2).replace(/\\/g, '/').replace(/\/+$/, '')
   }
   if (!windows && s.includes('\\')) {
@@ -97,10 +102,17 @@ function validateRelativeSegments(parts, label, { windows = false } = {}) {
 
 /**
  * Create a portable cross-OS URI resolver for named absolute local mount roots
- * (e.g. { vault: '/srv/studio/vault', repo: 'D:\\Work\\Repos' }).
+ * (e.g. { vault: '/srv/studio/vault', repo: 'D:\\Work\\Repos', share: '\\\\FileServer\\ToolShare' }).
  * Preserves exact path bytes without trimming and fails closed on relative roots,
  * reserved URI schemes, dot/traversal segments, POSIX literal backslashes,
- * Windows-illegal or reserved device segments, and unknown or unallowed aliases.
+ * Windows-illegal or reserved device segments, overlapping POSIX `//` and Windows
+ * UNC mounts, and unknown or unallowed aliases.
+ *
+ * Mount root OS classification: pure forward-slash `//...` roots (e.g. `//mnt/books`)
+ * stay case-sensitive POSIX mounts (`windows = false`) so POSIX double-slash paths
+ * are never misclassified as Windows UNC shares; Windows UNC mounts must use at least
+ * one backslash (`\\\\Server\\Share`, `\\\\Server/Share`, or `//Server\\Share`) and
+ * then match backslash, forward-slash, and mixed-slash UNC spellings case-insensitively.
  */
 export function createPortableUriResolver(mounts = {}, { allowedAliases = null } = {}) {
   if (!mounts || typeof mounts !== 'object' || Array.isArray(mounts)) {
@@ -156,8 +168,37 @@ export function createPortableUriResolver(mounts = {}, { allowedAliases = null }
       b.normalized.length - a.normalized.length ||
       (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0),
   )
+  // Refuse overlapping POSIX `//...` and Windows UNC mounts so forward-slash
+  // round-trips can never silently resolve under contradictory OS semantics (Sol R19 #8).
+  const uncKindEntries = entries.filter((entry) => entry.rootKind === 'unc')
+  for (let i = 0; i < uncKindEntries.length; i += 1) {
+    for (let j = i + 1; j < uncKindEntries.length; j += 1) {
+      const a = uncKindEntries[i]
+      const b = uncKindEntries[j]
+      if (a.windows === b.windows) continue
+      const minLen = Math.min(a.segments.length, b.segments.length)
+      let overlap = minLen > 0
+      for (let k = 0; k < minLen; k += 1) {
+        if (a.segments[k].toLowerCase() !== b.segments[k].toLowerCase()) {
+          overlap = false
+          break
+        }
+      }
+      if (overlap) {
+        throw new Error(`ambiguous overlapping POSIX and Windows UNC mounts "${a.alias}" and "${b.alias}"`)
+      }
+    }
+  }
   const byAlias = new Map(entries.map((entry) => [entry.alias, entry]))
-  const hasWindowsUncMount = entries.some((entry) => entry.unc)
+
+  const matchEntry = (entry, parsedPath, comparePathSegments) => {
+    if (entry.rootKind !== parsedPath.rootKind || entry.rootPrefix !== parsedPath.rootPrefix) return null
+    if (comparePathSegments.length < entry.compareSegments.length) return null
+    for (let i = 0; i < entry.compareSegments.length; i += 1) {
+      if (comparePathSegments[i] !== entry.compareSegments[i]) return null
+    }
+    return parsedPath.segments.slice(entry.segments.length)
+  }
 
   return Object.freeze({
     toPortableUri(localPath) {
@@ -167,10 +208,45 @@ export function createPortableUriResolver(mounts = {}, { allowedAliases = null }
       if (!isAbsoluteRoot(localPath)) {
         throw new Error('localPath must be an absolute path')
       }
-      const pathIsWindows =
-        isWindowsDrivePath(localPath) ||
-        isWindowsUncPath(localPath) ||
-        (hasWindowsUncMount && isForwardSlashUncPath(localPath))
+      // Classify unambiguous Windows drive/backslash-UNC paths up front. For
+      // leading `//` paths (which may name either a POSIX `//mnt/...` root or a
+      // forward-/mixed-slash Windows UNC spelling), apply Windows UNC folding and
+      // Windows filename rules only after matching a Windows UNC mount entry so
+      // unrelated Windows mounts never break POSIX `//` mounts (Sol R18 #7 / Opus R18-6).
+      if (isForwardSlashUncPath(localPath)) {
+        const hasBackslash = localPath.includes('\\')
+        if (hasBackslash) {
+          const winNorm = normalizePathForMatch(localPath, true)
+          const parsedWin = splitNormalizedPath(winNorm, true)
+          const compareWin = parsedWin.segments.map((s) => s.toLowerCase())
+          for (const entry of entries) {
+            if (!entry.unc) continue
+            const restSegments = matchEntry(entry, parsedWin, compareWin)
+            if (!restSegments) continue
+            if (parsedWin.segments.length) validateRelativeSegments(parsedWin.segments, 'localPath', { windows: true })
+            if (!restSegments.length) return `${entry.alias}://`
+            return `${entry.alias}://${restSegments.join('/')}`
+          }
+          throw new Error('POSIX localPath must not contain literal backslashes')
+        }
+        const posixNorm = normalizePathForMatch(localPath, false)
+        const parsedPosix = splitNormalizedPath(posixNorm, false)
+        if (parsedPosix.segments.length) validateRelativeSegments(parsedPosix.segments, 'localPath', { windows: false })
+        const compareWin = parsedPosix.segments.map((s) => s.toLowerCase())
+        for (const entry of entries) {
+          if (entry.rootKind !== 'unc') continue
+          const restSegments = matchEntry(entry, parsedPosix, entry.windows ? compareWin : parsedPosix.segments)
+          if (!restSegments) continue
+          if (entry.windows && parsedPosix.segments.length) {
+            validateRelativeSegments(parsedPosix.segments, 'localPath', { windows: true })
+          }
+          if (!restSegments.length) return `${entry.alias}://`
+          return `${entry.alias}://${restSegments.join('/')}`
+        }
+        return null
+      }
+
+      const pathIsWindows = isWindowsDrivePath(localPath) || isBackslashUncPath(localPath)
       const norm = normalizePathForMatch(localPath, pathIsWindows)
       const parsedPath = splitNormalizedPath(norm, pathIsWindows)
       if (parsedPath.segments.length) validateRelativeSegments(parsedPath.segments, 'localPath', { windows: pathIsWindows })
@@ -178,19 +254,9 @@ export function createPortableUriResolver(mounts = {}, { allowedAliases = null }
         ? parsedPath.segments.map((s) => s.toLowerCase())
         : parsedPath.segments
       for (const entry of entries) {
-        if (entry.windows !== pathIsWindows || entry.rootKind !== parsedPath.rootKind || entry.rootPrefix !== parsedPath.rootPrefix) {
-          continue
-        }
-        if (comparePathSegments.length < entry.compareSegments.length) continue
-        let matched = true
-        for (let i = 0; i < entry.compareSegments.length; i += 1) {
-          if (comparePathSegments[i] !== entry.compareSegments[i]) {
-            matched = false
-            break
-          }
-        }
-        if (!matched) continue
-        const restSegments = parsedPath.segments.slice(entry.segments.length)
+        if (entry.windows !== pathIsWindows) continue
+        const restSegments = matchEntry(entry, parsedPath, comparePathSegments)
+        if (!restSegments) continue
         if (!restSegments.length) return `${entry.alias}://`
         validateRelativeSegments(restSegments, 'localPath', { windows: entry.windows })
         return `${entry.alias}://${restSegments.join('/')}`
@@ -206,11 +272,11 @@ export function createPortableUriResolver(mounts = {}, { allowedAliases = null }
       const entry = byAlias.get(alias)
       if (!entry) throw new Error(`unknown mount alias "${alias}"`)
       const rel = restParts[0].replace(/^\/+/, '')
-      if (!rel) return entry.rawRoot
+      if (!rel) return entry.windows ? entry.rawRoot.replace(/\//g, '\\') : entry.rawRoot
       const parts = rel.split('/')
       validateRelativeSegments(parts, 'portable URI path', { windows: entry.windows })
       const sep = entry.windows ? '\\' : '/'
-      const base = entry.rawRoot.replace(/[\\/]+$/, '')
+      const base = (entry.windows ? entry.rawRoot.replace(/\//g, '\\') : entry.rawRoot).replace(/[\\/]+$/, '')
       return `${base}${sep}${parts.join(sep)}`
     },
   })
