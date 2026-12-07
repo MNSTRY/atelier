@@ -11,7 +11,8 @@ import {
 } from '../src/graph/knowledge-graph.mjs'
 import * as stableGraphModule from '../src/graph/graph.mjs'
 import { buildCanonicalGraph } from '../src/graph/graph.mjs'
-import { unresolvedLinkErrors } from '../src/graph/cli-helpers.mjs'
+import { strictLinkErrorsFromResult } from '../src/graph/cli-helpers.mjs'
+const unresolvedLinkErrors = (project) => strictLinkErrorsFromResult(buildCanonicalGraph(project))
 import {
   SOURCE_ORIGINS,
   isValidSourceOrigin,
@@ -500,21 +501,55 @@ See [ok target][ok-ref].
   })
 })
 
-test('scanMarkdownLinks runs in linear O(n) time on adversarial bracket runs without polynomial backtracking', () => {
+test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments while rejecting blank-line splits', () => {
+  const lf = scanMarkdownLinks('See [wrapped\nlabel](./a.md) and [heading](./b.md#My Heading).\n')
+  assert.deepEqual(
+    lf.map((item) => ({ href: item.href, fragment: item.fragment })),
+    [
+      { href: './a.md', fragment: '' },
+      { href: './b.md', fragment: '#My Heading' },
+    ],
+  )
+  const crlf = scanMarkdownLinks('Élan 🧭 [café\r\n🧭](target.md)\r\n')
+  assert.equal(crlf.length, 1)
+  assert.equal(crlf[0].href, 'target.md')
+  assert.equal('Élan 🧭 [café\r\n🧭](target.md)\r\n'.slice(crlf[0].range.start, crlf[0].range.end), '[café\r\n🧭](target.md)')
+
+  const refWrapped = scanMarkdownLinks('See [multi\r\nline][doc].\r\n\r\n[doc]: <./c.md#Section One>\r\n')
+  assert.equal(refWrapped.length, 1)
+  assert.equal(refWrapped[0].href, './c.md')
+  assert.equal(refWrapped[0].fragment, '#Section One')
+
+  const blankSplit = scanMarkdownLinks('Not a [broken\n\nlabel](./d.md) or [crlf\r\n  \r\nblank](./e.md).\n')
+  assert.equal(blankSplit.length, 0)
+})
+
+test('scanMarkdownLinks stays fast across adversarial bracket, task-box, code-span, and wikilink shapes', () => {
   const def = '\n\n[ref]: ./ok.md\n'
   const measure = (input) => {
     const start = performance.now()
     const links = scanMarkdownLinks(input)
     return { elapsedMs: performance.now() - start, count: links.length }
   }
-  const smallBrackets = measure('['.repeat(20_000) + def)
   const largeBrackets = measure('['.repeat(40_000) + def)
   const largeMixed = measure('[\\'.repeat(20_000) + def)
-  assert.equal(smallBrackets.count, 0)
+  // Shape 1: `[x]a` repeated on one 400KB line with `[x]` defined as a reference target
+  const taskLine = measure('[x]a'.repeat(100_000) + '\n\n[x]: ./ok.md\n')
+  // Shape 2: >1MB of blank-separated paragraphs with inline code spans and no links
+  const codeParagraphs = measure('Paragraph with `code span` text.\n\n'.repeat(35_000))
+  // Shape 3: 40,000 wikilinks plus a reference definition
+  const manyWikilinks = measure('[[note]] '.repeat(40_000) + def)
+
   assert.equal(largeBrackets.count, 0)
   assert.equal(largeMixed.count, 0)
-  assert.ok(largeBrackets.elapsedMs < 250, `expected linear scan (<250ms), got ${largeBrackets.elapsedMs}ms`)
-  assert.ok(largeMixed.elapsedMs < 250, `expected linear scan (<250ms), got ${largeMixed.elapsedMs}ms`)
+  assert.equal(taskLine.count, 1)
+  assert.equal(codeParagraphs.count, 0)
+  assert.equal(manyWikilinks.count, 40_000)
+  assert.ok(largeBrackets.elapsedMs < 250, `brackets too slow: ${largeBrackets.elapsedMs}ms`)
+  assert.ok(largeMixed.elapsedMs < 250, `mixed brackets too slow: ${largeMixed.elapsedMs}ms`)
+  assert.ok(taskLine.elapsedMs < 500, `single-line [x]a too slow: ${taskLine.elapsedMs}ms`)
+  assert.ok(codeParagraphs.elapsedMs < 1000, `code-span paragraphs too slow: ${codeParagraphs.elapsedMs}ms`)
+  assert.ok(manyWikilinks.elapsedMs < 1000, `40k wikilinks + def too slow: ${manyWikilinks.elapsedMs}ms`)
 })
 
 test('reference-link scanner ignores footnotes, dialogue lines, and task checkboxes while checking empty-alt embeds', (t) => {

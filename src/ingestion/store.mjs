@@ -299,8 +299,10 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
         const plan = valid('plan', { ...body, planId, planDigest: ingestionDigest({ ...body, planId }) });
         const bytes = canonicalize(plan) + '\n';
         if (Buffer.byteLength(bytes) > INGESTION_MAX_PLAN_BYTES) refuse('INGESTION_LIMIT', 'ingestion plan byte ceiling exceeded');
-        directory('plans', planId, 'events');
-        publishPrivateFile(path.join(directory('plans', planId), 'plan.json'), bytes);
+        // Build, seal, and size-check the deduplication companion BEFORE publishing
+        // plan.json (the commit marker) so an oversize companion or mid-write crash
+        // never leaves a committed plan without its deduplication companion.
+        let companionBytes = null;
         if (dedup) {
           const duplicates = [];
           for (const group of Object.values(dedup.duplicatesByKey)) {
@@ -326,12 +328,16 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
             duplicates,
           };
           const companion = seal(companionBody);
-          const companionBytes = canonicalize(companion) + '\n';
+          companionBytes = canonicalize(companion) + '\n';
           if (Buffer.byteLength(companionBytes) > INGESTION_MAX_PLAN_BYTES) {
             refuse('INGESTION_LIMIT', 'ingestion deduplication companion byte ceiling exceeded');
           }
+        }
+        directory('plans', planId, 'events');
+        if (companionBytes !== null) {
           publishPrivateFile(path.join(directory('plans', planId), 'deduplication.json'), companionBytes);
         }
+        publishPrivateFile(path.join(directory('plans', planId), 'plan.json'), bytes);
         return plan;
       });
     },
@@ -459,9 +465,11 @@ export function deduplicateSourcesByDigest(sources = []) {
       unique.push(source);
     } else {
       duplicateCount += 1;
-      if (!duplicatesByKey[key]) duplicatesByKey[key] = [seen.get(key)];
+      const kept = seen.get(key);
+      if (!duplicatesByKey[key]) duplicatesByKey[key] = [kept];
       duplicatesByKey[key].push(source);
-      if (!duplicatesByDigest[digest]) duplicatesByDigest[digest] = [seen.get(key)];
+      if (!duplicatesByDigest[digest]) duplicatesByDigest[digest] = [];
+      if (!duplicatesByDigest[digest].includes(kept)) duplicatesByDigest[digest].push(kept);
       duplicatesByDigest[digest].push(source);
     }
   }

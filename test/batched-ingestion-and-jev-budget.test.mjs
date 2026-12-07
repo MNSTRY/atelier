@@ -21,22 +21,23 @@ test('deduplicateSourcesByDigest keys by digest + processor identity and ignores
     { id: 'repo-b:guide-copy', ref: 'copies/guide.md', sourceDigest: DIGEST_A, processor: { id: 'utf8-lines' } },
     { id: 'repo-b:empty-sd', ref: 'copies/guide-empty.md', sourceDigest: '', digest: DIGEST_A, processor: { id: 'utf8-lines' } },
     { id: 'repo-b:same-bytes-csv', ref: 'copies/guide.csv', sourceDigest: DIGEST_A, processor: { id: 'csv-cells' } },
+    { id: 'repo-b:same-bytes-csv-2', ref: 'copies/guide-2.csv', sourceDigest: DIGEST_A, processor: { id: 'csv-cells' } },
     { id: 'repo-a:notes', ref: 'docs/notes.md', digest: DIGEST_B, processor: { id: 'utf8-lines' } },
     { id: 'repo-c:pending-1', ref: 'docs/draft-1.md', digest: 'pending' },
     { id: 'repo-c:pending-2', ref: 'docs/draft-2.md', digest: 'pending' },
   ]
   const result = deduplicateSourcesByDigest(input)
   assert.equal(INGESTION_BATCH_MAX_SOURCES, 128)
-  assert.equal(result.totalCount, 7)
+  assert.equal(result.totalCount, 8)
   assert.equal(result.uniqueCount, 5)
-  assert.equal(result.duplicateCount, 2)
+  assert.equal(result.duplicateCount, 3)
   assert.deepEqual(
     result.unique.map((s) => s.id),
     ['repo-a:guide', 'repo-b:same-bytes-csv', 'repo-a:notes', 'repo-c:pending-1', 'repo-c:pending-2'],
   )
   assert.deepEqual(
     result.duplicatesByDigest[DIGEST_A].map((s) => s.id),
-    ['repo-a:guide', 'repo-b:guide-copy', 'repo-b:empty-sd'],
+    ['repo-a:guide', 'repo-b:guide-copy', 'repo-b:empty-sd', 'repo-b:same-bytes-csv', 'repo-b:same-bytes-csv-2'],
   )
 })
 

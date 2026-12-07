@@ -773,6 +773,72 @@ function normalizeRefLabel(label) {
   return String(label ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
+// Merge half-open `[start, end)` ranges into sorted disjoint intervals so
+// membership and overlap queries run in O(log R) instead of scanning every range.
+function mergeSortedRanges(ranges) {
+  if (ranges.length <= 1) return ranges
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const merged = [sorted[0]]
+  for (let i = 1; i < sorted.length; i += 1) {
+    const [start, end] = sorted[i]
+    const last = merged[merged.length - 1]
+    if (start <= last[1]) {
+      if (end > last[1]) last[1] = end
+    } else {
+      merged.push([start, end])
+    }
+  }
+  return merged
+}
+
+function rangeContains(sortedRanges, pos) {
+  let lo = 0
+  let hi = sortedRanges.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    const [a, b] = sortedRanges[mid]
+    if (pos < a) hi = mid - 1
+    else if (pos >= b) lo = mid + 1
+    else return true
+  }
+  return false
+}
+
+function rangeOverlaps(sortedRanges, start, end) {
+  let lo = 0
+  let hi = sortedRanges.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    const [a, b] = sortedRanges[mid]
+    if (end <= a) hi = mid - 1
+    else if (start >= b) lo = mid + 1
+    else return true
+  }
+  return false
+}
+
+// Backward scan from `close - 1` down to `minOpen` for the opening `[` of a
+// Markdown link label. Allows single soft line breaks (LF or CRLF) within the
+// label (matching CommonMark and pre-existing multiline links), while stopping
+// on `]` or any blank line (`\n[ \t\r]*\n`).
+function findLinkLabelOpen(text, close, minOpen) {
+  let sawNewline = false
+  let nonSpaceSinceNewline = false
+  for (let i = close - 1; i >= minOpen; i -= 1) {
+    const ch = text[i]
+    if (ch === ']') return -1
+    if (ch === '[') return i
+    if (ch === '\n') {
+      if (sawNewline && !nonSpaceSinceNewline) return -1
+      sawNewline = true
+      nonSpaceSinceNewline = false
+    } else if (ch !== '\r' && ch !== ' ' && ch !== '\t') {
+      nonSpaceSinceNewline = true
+    }
+  }
+  return -1
+}
+
 function splitHrefAndFragment(rawHref) {
   const hashIdx = rawHref.indexOf('#')
   if (hashIdx === -1) return { href: rawHref, fragment: '' }
@@ -820,7 +886,6 @@ function parseRefDefinitions(text, skipped, beginsInside) {
     const rawLineEnd = eol === -1 ? text.length : (text[eol - 1] === '\r' ? eol - 1 : eol)
     offset = nextOffset
 
-    if (beginsInside(skipped, lineStart)) continue
     let p = lineStart
     let indent = 0
     while (p < rawLineEnd && text[p] === ' ' && indent < 3) {
@@ -828,6 +893,7 @@ function parseRefDefinitions(text, skipped, beginsInside) {
       indent += 1
     }
     if (p >= rawLineEnd || text[p] !== '[') continue
+    if (beginsInside(skipped, lineStart)) continue
     const defStart = p
     const labelStart = p + 1
     const maxLabelEnd = Math.min(rawLineEnd, labelStart + MAX_LINK_LABEL_LEN)
@@ -929,15 +995,7 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
     cursor = mid + 2
 
     const minOpen = Math.max(floor, mid - 1 - MAX_LINK_LABEL_LEN)
-    let open = -1
-    for (let i = mid - 1; i >= minOpen; i -= 1) {
-      const ch = text[i]
-      if (ch === ']' || ch === '\n' || ch === '\r') break
-      if (ch === '[') {
-        open = i
-        break
-      }
-    }
+    const open = findLinkLabelOpen(text, mid, minOpen)
     floor = mid + 1
     if (open === -1) continue
     const embed = open > 0 && text[open - 1] === '!'
@@ -948,13 +1006,18 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
     const maxDestEnd = Math.min(text.length, destStart + MAX_LINK_DEST_LEN)
     let closeParen = -1
     let validDest = true
+    let inFragment = false
     for (let i = destStart; i < maxDestEnd; i += 1) {
       const ch = text[i]
       if (ch === ')') {
         closeParen = i
         break
       }
-      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      if (ch === '#') {
+        inFragment = true
+        continue
+      }
+      if (!inFragment && (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r')) {
         validDest = false
         break
       }
@@ -999,21 +1062,23 @@ function scanReferenceMarkdownLinks(text, skipped, consumed, refDefs, beginsInsi
 
   let cursor = 0
   let prevClose = -1
+  let lineStart = 0
+  let nextNewline = text.indexOf('\n')
+  const lineStartFor = (pos) => {
+    while (nextNewline !== -1 && nextNewline < pos) {
+      lineStart = nextNewline + 1
+      nextNewline = text.indexOf('\n', lineStart)
+    }
+    return lineStart
+  }
+
   while (cursor < text.length) {
     const close = text.indexOf(']', cursor)
     if (close === -1) break
     cursor = close + 1
 
     const minOpen = Math.max(prevClose + 1, close - 1 - MAX_LINK_LABEL_LEN)
-    let open = -1
-    for (let i = close - 1; i >= minOpen; i -= 1) {
-      const ch = text[i]
-      if (ch === ']' || ch === '\n' || ch === '\r') break
-      if (ch === '[') {
-        open = i
-        break
-      }
-    }
+    const open = findLinkLabelOpen(text, close, minOpen)
     prevClose = close
     if (open === -1) continue
 
@@ -1040,7 +1105,7 @@ function scanReferenceMarkdownLinks(text, skipped, consumed, refDefs, beginsInsi
           const refKey = normalizeRefLabel(hasLabel2 ? label2 : label1)
           const useStart = open
           const useEnd = close2 + 1
-          if (!beginsInside(skipped, useStart) && !overlaps(consumed, useStart, useEnd) && refDefs.has(refKey)) {
+          if (refDefs.has(refKey) && !beginsInside(skipped, useStart) && !overlaps(consumed, useStart, useEnd)) {
             recordUse(refKey, embed)
             cursor = close2 + 1
             prevClose = close2
@@ -1050,29 +1115,33 @@ function scanReferenceMarkdownLinks(text, skipped, consumed, refDefs, beginsInsi
       }
     }
 
-    // Shortcut reference (`[ref]`, `![ref]`).
+    // Shortcut reference (`[ref]`, `![ref]`). Check map membership first so
+    // non-reference brackets skip line-prefix and range checks in O(1).
     if (!label1.trim()) continue
+    const refKey = normalizeRefLabel(label1)
+    if (!refDefs.has(refKey)) continue
+
     let look = close + 1
     while (look < text.length && (text[look] === ' ' || text[look] === '\t')) look += 1
     if (text[look] === '[' || text[look] === '(') continue
 
     // Ignore GFM task-list checkboxes (`- [ ]`, `- [x]`, `1. [X]`).
     if (!embed && (label1 === ' ' || label1 === 'x' || label1 === 'X')) {
-      const lineBreak = text.lastIndexOf('\n', open - 1)
-      const linePrefix = text.slice(lineBreak + 1, open)
+      const ls = lineStartFor(open)
+      const linePrefixLen = open - ls
       const after = text[close + 1]
       if (
-        TASK_LIST_PREFIX_RE.test(linePrefix) &&
+        linePrefixLen <= 24 &&
+        TASK_LIST_PREFIX_RE.test(text.slice(ls, open)) &&
         (after === undefined || after === ' ' || after === '\t' || after === '\r' || after === '\n')
       ) {
         continue
       }
     }
 
-    const refKey = normalizeRefLabel(label1)
     const useStart = open
     const useEnd = close + 1
-    if (!beginsInside(skipped, useStart) && !overlaps(consumed, useStart, useEnd) && refDefs.has(refKey)) {
+    if (!beginsInside(skipped, useStart) && !overlaps(consumed, useStart, useEnd)) {
       recordUse(refKey, embed)
     }
   }
@@ -1188,19 +1257,15 @@ function inlineCodeRanges(text, from, to, ranges) {
 // added by the resolver once the source is known to round-trip as UTF-8.
 export function scanMarkdownLinks(raw) {
   const text = String(raw ?? '')
-  const skipped = unscannedRanges(text)
-  const overlaps = (ranges, start, end) => ranges.some(([a, b]) => start < b && end > a)
-  // A construct is unscanned when it begins inside such a region. Inline code
-  // inside a link's own label ([`name`](target)) is an ordinary link.
-  const beginsInside = (ranges, start) => ranges.some(([a, b]) => start >= a && start < b)
+  const skipped = mergeSortedRanges(unscannedRanges(text))
   const found = []
   const wikiRanges = []
-  const { refDefs, defRanges } = parseRefDefinitions(text, skipped, beginsInside)
+  const { refDefs, defRanges } = parseRefDefinitions(text, skipped, rangeContains)
 
   for (const m of text.matchAll(WIKILINK_RE)) {
     const start = m.index
     const end = start + m[0].length
-    if (beginsInside(skipped, start)) continue
+    if (rangeContains(skipped, start)) continue
     wikiRanges.push([start, end])
     found.push({
       syntax: 'wikilink',
@@ -1212,12 +1277,19 @@ export function scanMarkdownLinks(raw) {
     })
   }
 
-  const { inlineLinks, inlineRanges } = scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overlaps)
+  const sortedWikiRanges = mergeSortedRanges(wikiRanges)
+  const { inlineLinks, inlineRanges } = scanInlineMarkdownLinks(
+    text,
+    skipped,
+    sortedWikiRanges,
+    rangeContains,
+    rangeOverlaps,
+  )
   found.push(...inlineLinks)
 
   if (refDefs.size > 0) {
-    const consumed = [...wikiRanges, ...inlineRanges, ...defRanges]
-    found.push(...scanReferenceMarkdownLinks(text, skipped, consumed, refDefs, beginsInside, overlaps))
+    const consumed = mergeSortedRanges([...wikiRanges, ...inlineRanges, ...defRanges])
+    found.push(...scanReferenceMarkdownLinks(text, skipped, consumed, refDefs, rangeContains, rangeOverlaps))
   }
 
   return found.sort((a, b) => a.range.start - b.range.start)

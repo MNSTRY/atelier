@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
-import { runGraphCommand } from '../graph/graph.mjs'
-import { buildGraphWithInspection, validateGraphFlags } from '../graph/cli-helpers.mjs'
+import { buildCanonicalGraph, runGraphCommand } from '../graph/graph.mjs'
+import { projectGraphArtifact, strictLinkErrorsFromResult, validateGraphFlags } from '../graph/cli-helpers.mjs'
 import { inspectGraphStructure } from '../graph/structure.mjs'
 import { knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
 import { commandProject } from '../project/config.mjs'
@@ -33,7 +33,9 @@ function validate(argv) {
   }
   const strictLinks = argv.includes('--strict-links')
   const project = commandProject({ argv: argv.filter((arg) => arg !== '--validate' && arg !== '--strict-links') })
-  const { graph, strictLinkErrors } = buildGraphWithInspection(project)
+  const canonical = buildCanonicalGraph(project)
+  const graph = projectGraphArtifact(project, canonical)
+  const strictLinkErrors = strictLinkErrorsFromResult(canonical)
   let errors = graph.errors.length
   for (const message of graph.errors) console.error(message)
   if (strictLinks && strictLinkErrors.length) {

@@ -1,6 +1,5 @@
 import path from 'node:path'
 import { gitRemoteUrl, parseProjectOptions, remoteHost } from '../project/config.mjs'
-import { buildCanonicalGraph } from './graph.mjs'
 
 const STRICT_LINK_CODES = new Set([
   'link-target-unresolved',
@@ -42,13 +41,13 @@ export function validateGraphFlags(argv = [], { allowValidate = false } = {}) {
   return null
 }
 
-function compatibilityError(message) {
+export function compatibilityError(message) {
   return String(message)
     .replace(': missing non-Markdown sidecar ', ': non-Markdown source requires sidecar ')
     .replace(/: active orphan sidecar has no adjacent source .+$/, ': sidecar has no matching source asset')
 }
 
-function compatibilityNode(node) {
+export function compatibilityNode(node) {
   return {
     id: node.id,
     title: node.title,
@@ -68,7 +67,7 @@ function compatibilityNode(node) {
   }
 }
 
-function compatibilityDiagnostic(diagnostic) {
+export function compatibilityDiagnostic(diagnostic) {
   if (diagnostic.code === 'unclassified-content') return diagnostic
   return {
     severity: diagnostic.severity,
@@ -78,7 +77,7 @@ function compatibilityDiagnostic(diagnostic) {
   }
 }
 
-function externalRepos(project) {
+export function externalRepos(project) {
   return (project.repos ?? [])
     .filter((repo) => repo.external)
     .map((repo) => ({
@@ -89,28 +88,27 @@ function externalRepos(project) {
     .sort((a, b) => String(a.name).localeCompare(String(b.name)))
 }
 
-export function buildGraphWithInspection(project) {
-  const canonical = buildCanonicalGraph(project)
-  const nodes = canonical.nodes.map(compatibilityNode)
-  const edges = canonical.edges.filter((edge) => edge.declared === true)
-  const diagnostics = canonical.diagnostics.map(compatibilityDiagnostic)
-  const errors = canonical.errors.map(compatibilityError)
-  return {
-    graph: {
-      schema: 'mnstry.atelier-knowledge-graph@v1',
-      generatedAt: 'deterministic',
-      project: path.basename(project.workspaceRoot),
-      counts: { nodes: nodes.length, edges: edges.length, diagnostics: diagnostics.length },
-      nodes,
-      edges,
-      diagnostics,
-      external: externalRepos(project),
-      errors,
-    },
-    strictLinkErrors: strictLinkErrorsFromResult(canonical),
-  }
-}
+export function projectGraphArtifact(project, { nodes = [], edges = [], diagnostics = [], errors = [] } = {}) {
+  const projectedNodes = nodes.map(compatibilityNode)
+  // The legacy artifact exposes declared relations only. Derived Markdown-link
+  // edges remain available from buildKnowledgeGraph without changing this API.
+  const projectedEdges = edges.filter((edge) => edge.declared === true)
+  const projectedDiagnostics = diagnostics.map(compatibilityDiagnostic)
+  const projectedErrors = errors.map(compatibilityError)
 
-export function unresolvedLinkErrors(project) {
-  return strictLinkErrorsFromResult(buildCanonicalGraph(project))
+  return {
+    schema: 'mnstry.atelier-knowledge-graph@v1',
+    generatedAt: 'deterministic',
+    project: path.basename(project.workspaceRoot),
+    counts: {
+      nodes: projectedNodes.length,
+      edges: projectedEdges.length,
+      diagnostics: projectedDiagnostics.length,
+    },
+    nodes: projectedNodes,
+    edges: projectedEdges,
+    diagnostics: projectedDiagnostics,
+    external: externalRepos(project),
+    errors: projectedErrors,
+  }
 }

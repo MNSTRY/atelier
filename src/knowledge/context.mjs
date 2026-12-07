@@ -204,7 +204,9 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
       if (packet.filteredSupersessions.length < 20) {
         packet.filteredSupersessions.push(entry)
         updateSize()
-        if (bytes(packet) <= maxBytes) continue
+        // Leave the same 128-byte reserve as omissions so counter increments
+        // cannot push the final serialized packet over maxBytes.
+        if (bytes(packet) + 128 <= maxBytes) continue
         packet.filteredSupersessions.pop()
       }
       packet.coverage.filteredSupersessionsUnlisted++
