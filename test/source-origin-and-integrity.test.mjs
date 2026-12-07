@@ -1261,8 +1261,51 @@ still code
 `,
     'utf8',
   )
+  const listMarkerFenceBytes = Buffer.from(
+    `---
+title: Runbook Marker-Line Fence
+summary: Closed fence opened on a list-marker line needs no generated closing fence.
+kg:
+  id: alpha:list-marker-fence
+  type: guide
+  status: active
+  audience: team
+  relations:
+    related:
+      - alpha:target
+---
+
+1. \`\`\`bash
+   npm i
+   \`\`\`
+`,
+    'utf8',
+  )
+  const nestedNonInterruptBytes = Buffer.from(
+    `---
+title: Nested Non-Interrupting Marker
+summary: Non-interrupting 42. inside a list paragraph does not create a nested fence.
+kg:
+  id: alpha:nested-non-interrupt
+  type: guide
+  status: active
+  audience: team
+  relations:
+    related:
+      - alpha:target
+---
+
+- parent
+  42. item
+      ~~~
+      prose
+`,
+    'utf8',
+  )
   fs.writeFileSync(path.join(root, 'alpha', 'list-fence-outdent.md'), listOutdentBytes)
   fs.writeFileSync(path.join(root, 'alpha', 'list-fence-root-open.md'), listUnindentedCloserBytes)
+  fs.writeFileSync(path.join(root, 'alpha', 'list-marker-fence.md'), listMarkerFenceBytes)
+  fs.writeFileSync(path.join(root, 'alpha', 'nested-non-interrupt.md'), nestedNonInterruptBytes)
   const canonicalListFence = withEligibility(buildCanonicalGraph(project), () => true)
   assert.equal(canonicalListFence.ok, true, canonicalListFence.errors.join('\n'))
   const listFenceFiles = new Map([
@@ -1271,6 +1314,8 @@ still code
     ['alpha/fence-source.md', fenceSourceBytes],
     ['alpha/list-fence-outdent.md', listOutdentBytes],
     ['alpha/list-fence-root-open.md', listUnindentedCloserBytes],
+    ['alpha/list-marker-fence.md', listMarkerFenceBytes],
+    ['alpha/nested-non-interrupt.md', nestedNonInterruptBytes],
   ])
   const readListFenceSource = (repoId, rel) => listFenceFiles.get(`${repoId}/${rel}`)
   const listFencePrepared = prepareView({
@@ -1303,24 +1348,44 @@ still code
     scope,
     clock: () => '2026-01-05T10:00:00Z',
   })
+  const expectedRelationsTail =
+    '## Relations (generated)\n\n%% Generated from the canonical graph. Edits to this section are not applied to any source. %%\n\n- related → [[alpha/Target Record.md|Target Record]]\n'
   const outdentNote = listFencePrepared.manifest.notes.find((n) => n.nodeId === 'alpha:list-fence-outdent')
   assert.ok(outdentNote)
   const outdentEmitted = listFencePrepared.files.find((f) => f.path === outdentNote.path).bytes.toString('utf8')
-  assert.doesNotMatch(outdentEmitted, /outside\n\s*```/)
-  assert.equal(unclosedFenceAtEnd(outdentEmitted), null)
   assert.ok(
-    scanMarkdownLinks(outdentEmitted).some((link) => link.syntax === 'wikilink' && /target/i.test(link.href)),
-    `generated Relations link must remain outside any code fence:\n${outdentEmitted}`,
+    outdentEmitted.endsWith(`outside\n\n${expectedRelationsTail}`),
+    `expected exact generated tail after list-fence outdent:\n${outdentEmitted}`,
   )
+  assert.equal(outdentNote.regions.generated[0].ext, undefined)
+  assert.equal(unclosedFenceAtEnd(outdentEmitted), null)
+
   const rootOpenNote = listFencePrepared.manifest.notes.find((n) => n.nodeId === 'alpha:list-fence-root-open')
   assert.ok(rootOpenNote)
   const rootOpenEmitted = listFencePrepared.files.find((f) => f.path === rootOpenNote.path).bytes.toString('utf8')
-  assert.match(rootOpenEmitted, /still code\n```\n/)
-  assert.equal(unclosedFenceAtEnd(rootOpenEmitted), null)
   assert.ok(
-    scanMarkdownLinks(rootOpenEmitted).some((link) => link.syntax === 'wikilink' && /target/i.test(link.href)),
-    `generated Relations link must remain outside closed root fence:\n${rootOpenEmitted}`,
+    rootOpenEmitted.endsWith(`still code\n\`\`\`\n\n${expectedRelationsTail}`),
+    `expected exact root closer + generated tail:\n${rootOpenEmitted}`,
   )
+  assert.equal(unclosedFenceAtEnd(rootOpenEmitted), null)
+
+  const markerFenceNote = listFencePrepared.manifest.notes.find((n) => n.nodeId === 'alpha:list-marker-fence')
+  assert.ok(markerFenceNote)
+  const markerFenceEmitted = listFencePrepared.files.find((f) => f.path === markerFenceNote.path).bytes.toString('utf8')
+  assert.ok(
+    markerFenceEmitted.endsWith(`   \`\`\`\n\n${expectedRelationsTail}`),
+    `expected no spurious extra closing fence after closed marker-line fence:\n${markerFenceEmitted}`,
+  )
+  assert.equal(markerFenceNote.regions.generated[0].ext, undefined)
+
+  const nestedNoIntNote = listFencePrepared.manifest.notes.find((n) => n.nodeId === 'alpha:nested-non-interrupt')
+  assert.ok(nestedNoIntNote)
+  const nestedNoIntEmitted = listFencePrepared.files.find((f) => f.path === nestedNoIntNote.path).bytes.toString('utf8')
+  assert.ok(
+    nestedNoIntEmitted.endsWith(`      prose\n\n${expectedRelationsTail}`),
+    `expected no spurious ~~~ closer for non-interrupting nested 42.:\n${nestedNoIntEmitted}`,
+  )
+  assert.equal(nestedNoIntNote.regions.generated[0].ext, undefined)
 })
 
 test('strict links match CommonMark/GFM on leading-zero ordered markers, table escapes/single-column/interruption, list-relative col-4+ blocks & fence outdent, and type-7 closing tags & non-paragraph containers (Sol R12 A12-1..A12-4, Opus R12 A12-1/A12-N1)', (t) => {
@@ -1507,4 +1572,147 @@ after [a](./ignored-after-unindented-closer.md)
     false,
     `unexpected literal/suppressed diagnostic:\n${errors.join('\n')}`,
   )
+})
+
+test('strict links match CommonMark/GFM on nested list interruption, quote tabs & deep nesting, marker-line fences/nested lists/5-space code, table->indented-code termination, and balanced ref-def parens (Sol R13 A13-1..A13-4, Opus R13 P3-1/N2)', (t) => {
+  const sample = makeSampleProject(t)
+  const deepQuote = '> '.repeat(11)
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/r14-strict-edges.md'),
+    `---
+title: Round 14 CommonMark/GFM edge cases
+summary: Verifies A13-1 through A13-4, P3-1, and N2 strict-link target parity.
+kg:
+  id: sample-workspace:r14-strict-edges
+  type: guide
+  status: active
+  audience: private
+---
+
+[u-tq][after-tab-quote] [u-stq][after-sp-tab-quote] [u-ttq][after-double-tab-quote]
+[u-dq][after-deep-quote] [u-dqh][after-deep-quote-h]
+[u-sln][after-sameline-nested] [u-5sp][after-5sp-code] [u-4sp][after-4sp-para]
+[u-mdiv][after-marker-div] [u-tc][after-table-indented-code] [u-pc][after-para-indented]
+[u-bp][bad-paren] [u-op][ok-paren]
+
+- parent
+  42. item
+      ~~~
+      [a](./missing-nested-42-tilde.md)
+
+- parent
+  42. item
+      <div>
+      [b](./missing-nested-42-div.md)
+
+- parent
+
+  42. item
+      ~~~
+      [in](./ignored-nested-42-after-blank.md)
+
+- parent
+  1. item
+     ~~~
+     [in](./ignored-nested-1.md)
+
+- parent
+  1. first
+  2. second
+     ~~~
+     [in](./ignored-nested-sibling-2.md)
+
+>\tquote
+[after-tab-quote]: ./ignored-tab-quote.md
+
+> \tquote
+[after-sp-tab-quote]: ./ignored-sp-tab-quote.md
+
+>\t\tcode
+[after-double-tab-quote]: ./missing-after-double-tab-quote.md
+
+${deepQuote}quote
+[after-deep-quote]: ./ignored-deep-quote.md
+
+${deepQuote}# heading
+[after-deep-quote-h]: ./missing-after-deep-quote-heading.md
+
+- \`\`\`
+  [in](./ignored-in-marker-fence.md)
+  \`\`\`
+  [after](./missing-after-marker-fence.md)
+
+1. ~~~
+   [in](./ignored-in-ol-marker-fence.md)
+   ~~~
+   [after](./missing-after-ol-marker-fence.md)
+
+- 42. nested
+      ~~~
+      [in](./ignored-in-sameline-nested-fence.md)
+      ~~~
+[after-sameline-nested]: ./missing-after-sameline-nested.md
+
+-     code
+[after-5sp-code]: ./missing-after-5sp-code.md
+
+-    para
+[after-4sp-para]: ./ignored-after-4sp-para.md
+
+- <div>
+  [in](./ignored-in-marker-div.md)
+[after-marker-div]: ./missing-after-marker-div.md
+
+| a | b |
+|---|---|
+    code
+[after-table-indented-code]: ./missing-after-table-indented-code.md
+
+para
+    code
+[after-para-indented]: ./ignored-after-para-indented.md
+
+[bad-paren]: ./ignored-unbalanced).md
+
+[ok-paren]: ./missing-balanced(1).md
+`,
+  )
+
+  const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+  const errors = unresolvedLinkErrors(project)
+  const expectedMissing = [
+    'missing-nested-42-tilde.md',
+    'missing-nested-42-div.md',
+    'missing-after-double-tab-quote.md',
+    'missing-after-deep-quote-heading.md',
+    'missing-after-marker-fence.md',
+    'missing-after-ol-marker-fence.md',
+    'missing-after-sameline-nested.md',
+    'missing-after-5sp-code.md',
+    'missing-after-marker-div.md',
+    'missing-after-table-indented-code.md',
+    'missing-balanced(1).md',
+  ]
+  assert.equal(
+    errors.length,
+    expectedMissing.length,
+    `expected exactly ${expectedMissing.length} unresolved link errors, got ${errors.length}:\n${errors.join('\n')}`,
+  )
+  for (const name of expectedMissing) {
+    assert.ok(
+      errors.some((e) => e.includes(name)),
+      `expected unresolved error for ${name}, got:\n${errors.join('\n')}`,
+    )
+  }
+  assert.equal(
+    errors.some((e) => e.includes('ignored-')),
+    false,
+    `unexpected literal/suppressed diagnostic:\n${errors.join('\n')}`,
+  )
+  // Also verify scaling on 80k single-line nested quotes and list markers (Sol A13-2 / Opus scaling check).
+  const t0 = performance.now()
+  assert.deepEqual(scanMarkdownLinks(`${'> '.repeat(80000)}quote\n`), [])
+  assert.deepEqual(scanMarkdownLinks(`${'- '.repeat(80000)}item\n`), [])
+  assert.deepEqual(scanMarkdownLinks(`> ${'- '.repeat(80000)}item\n`), [])
+  assert.ok(performance.now() - t0 < 2000, 'single-line deep container nesting must stay linear')
 })

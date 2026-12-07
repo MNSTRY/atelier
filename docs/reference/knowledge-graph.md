@@ -290,22 +290,29 @@ block boundaries (document start, front matter, fenced code, blank lines, ATX/Se
 headings after open paragraphs, thematic breaks, HTML block types 1–5 end lines, and
 consecutive definitions) in one unified block pass with mutual block ownership across
 fenced code blocks and HTML block types 1–7 (whose bodies are unscanned), CommonMark
-§5.2 list-item outdent closure for indented fences/HTML blocks, CommonMark §5.3
-paragraph-interruption list rules, GFM table header/delimiter matching and block
-termination, same-line and single-line next-line definition title isolation, wikilinks,
-outer links wrapping inline image embeds, backslash punctuation escapes, angle-bracket
-and balanced-parenthesis destinations, and inline titles. Outside the scanner subset:
-reference definitions inside containers (such as block quotes `> [r]: ...` or list
-markers `- [r]: ...`), HTML blocks on a list-marker line or nested inside block
-quotes, links in surplus GFM table cells beyond the header column count, multi-line
-reference labels, multi-line reference-definition titles spanning additional physical
-lines, inline HTML comments within prose, HTML entity decoding in destinations,
+§5.2 list-relative indentation, same-line marker-line blocks, and list-outdent closure
+for indented fences/HTML blocks, CommonMark §5.3 numeric-start-1 paragraph-interruption
+list rules (at both root and nested list levels), CommonMark §2.2/§5.1 tab-aware
+iterative block-quote paragraph classification (following CommonMark.js and markdown-it
+in keeping standalone type-7 tags as lazy continuation after an open container paragraph),
+GFM §4.10 table header/delimiter matching and block termination (including type-7 HTML,
+list markers, and 4-space indented code), same-line and single-line next-line definition
+title isolation, wikilinks, outer links wrapping inline image embeds, backslash
+punctuation escapes, angle-bracket and balanced-parenthesis destinations (for both inline
+and unangled reference definitions), and inline titles. Outside the scanner subset:
+4-space indented code blocks (their link-like text remains scanned to preserve pinned
+pre-existing behavior, though root indented code still closes active GFM tables and
+enables following definitions), reference definitions inside containers (such as block
+quotes `> [r]: ...` or list markers `- [r]: ...`), fenced code and HTML blocks nested
+inside block quotes, links in surplus GFM table cells beyond the header column count,
+multi-line reference labels, multi-line reference-definition titles spanning additional
+physical lines, inline HTML comments within prose, HTML entity decoding in destinations,
 reference-style image embeds nested inside inline link labels (`[![a][r]](./x.md)`),
 links nested inside image alt text (`![[in](./in.md)](./img.png)`), malformed inner
 link/image syntax inside an outer label (`[a [b](bad dest) c](./x.md)`), and
 inline-code spans containing `]` inside an outer link label. Note that Obsidian
-materialization closes unclosed root fences at EOF, not unclosed HTML comments or
-raw HTML blocks. Any unrecognized flag exits 2.
+materialization closes unclosed fences at EOF, not unclosed HTML comments or raw HTML
+blocks. Any unrecognized flag exits 2.
 
 ## Projection Rules
 
