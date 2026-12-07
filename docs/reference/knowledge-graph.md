@@ -286,31 +286,42 @@ UTF-16 code units for link labels, 4,096 UTF-16 code units for destinations, and
 exceeding any bound emit `link-exceeds-scanner-limit` rather than being silently
 ignored. The scanner implements a bounded single-pass CommonMark 0.31.2
 Appendix A Phase 1 + GFM §4.10 block-structure and link-reference scanner
-covering inline links and embeds, reference-style links, and top-level
+(recognizing LF, CRLF, and standalone CR line endings while retaining original
+offsets) covering inline links and embeds, reference-style links, and top-level
 definitions using a real container stack (`blockquote` and `list` frames with
-tab-exact column advancement per CommonMark §2.2, §5.1, §5.2, and §5.3) plus
+monotone tab-exact column advancement per CommonMark §2.2, §5.1, §5.2, and §5.3
+and O(1) blank-line list-run jumps across nested quote/list frames) plus
 paragraph-buffer §4.7 leading-definition stripping. Mutual block ownership
-covers fenced code blocks and HTML block types 1–7 (at root, inside list items,
-and inside block quotes, with their bodies unscanned), GFM §4.10 tables (at
-root and inside list items and block quotes, including header indent `<= 3`,
-delimiter/cell matching, and block termination by type-7 HTML, list markers,
-and 4-space indented code), ATX/Setext headings after open paragraphs, thematic
-breaks, consecutive and multi-line definitions (multi-line labels up to 999
-UTF-16 code units, next-line destinations, multi-line titles, empty `<>`
-destinations per CommonMark Example 200, and unangled destinations with
-balanced parentheses), wikilinks, outer links wrapping inline image embeds,
-backslash punctuation escapes, angle-bracket and balanced-parenthesis
-destinations, and inline titles (following CommonMark.js and markdown-it in
-keeping standalone type-7 HTML tags as lazy continuation after an open
-container paragraph). Outside the scanner subset:
+covers fenced code blocks and HTML block types 1–7 per CommonMark §4.6 (at root,
+inside list items, and inside block quotes, with their bodies unscanned; type-7
+HTML blocks may start after a definition-only buffered paragraph but stay lazy
+continuation after real prose), GFM §4.10 tables (at root and inside list items
+and block quotes, giving interrupting list markers precedence over table
+delimiters, keeping an accepted table header row out of definition extraction,
+enforcing header indent `<= 3`, delimiter/cell matching, and block termination
+by type-7 HTML, list markers, and 4-space indented code), ATX/Setext headings
+after open paragraphs, thematic breaks, inline-code segmentation across
+reference definitions, blank/quoted-blank lines, block boundaries, and unescaped
+GFM table cell pipes, consecutive and multi-line definitions (multi-line labels
+up to 999 UTF-16 code units with CommonMark §4.7 Unicode case-folded label
+normalization, next-line destinations, multi-line titles, empty `<>`
+destinations per CommonMark Example 200, unangled destinations with balanced
+parentheses, first-definition label reservation before destination-limit
+filtering, and stopping stripping on overlong >999-unit root labels),
+wikilinks, outer links wrapping inline image embeds, backslash punctuation
+escapes, angle-bracket and balanced-parenthesis destinations, and inline titles.
+Outside the scanner subset:
 4-space indented code blocks (their link-like text remains scanned to preserve pinned
 pre-existing behavior, though indented code still participates in Phase 1 block
-transitions and closes active GFM tables), reference definitions inside
-containers (such as block quotes `> [r]: ...` or list items `- [r]: ...` —
-valid container definitions are recognized for block-boundary classification
+transitions and closes active GFM tables), reference definitions nested inside
+containers (`> [r]: ...`, `- [r]: ...`) or on 4+-column continuation lines
+(valid excluded definitions are recognized for block-boundary classification
 and CommonMark first-definition label precedence so they neither swallow
-following top-level definitions nor let a later top-level definition shadow
-them, while their own targets remain excluded from graph edges),
+following unindented top-level definitions nor let a later top-level definition
+shadow them, while their own targets remain excluded from graph edges; an
+unindented col `<= 3` top-level definition immediately following a
+definition-only container such as `> [c]: ...\n[r]: ...` still resolves as a
+top-level definition),
 links in surplus GFM table cells beyond the header column count,
 inline HTML comments within prose, HTML entity decoding in destinations,
 reference-style image embeds nested inside inline link labels (`[![a][r]](./x.md)`),

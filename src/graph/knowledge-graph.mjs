@@ -775,7 +775,11 @@ const MAX_LIMIT_DIAGNOSTICS_PER_FILE = 64
 const TASK_LIST_PREFIX_RE = /^ {0,3}(?:[-*+]|\d+[.)])[ \t]+$/
 
 function normalizeRefLabel(label) {
-  return String(label ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+  return String(label ?? '')
+    .replace(/[\t\n\r ]+/g, ' ')
+    .replace(/^ | $/g, '')
+    .toLowerCase()
+    .toUpperCase()
 }
 
 // Merge half-open `[start, end)` ranges into sorted disjoint intervals so
@@ -862,7 +866,7 @@ function findLinkLabelOpen(text, close, minOpen, embedSpans = null) {
     const ch = text[i]
     if (ch === ']' && !isEscapedAt(text, i)) return -1
     if (ch === '[' && !isEscapedAt(text, i)) return i
-    if (ch === '\n') {
+    if (ch === '\n' || (ch === '\r' && text[i + 1] !== '\n')) {
       if (sawNewline && !nonSpaceSinceNewline) return -1
       sawNewline = true
       nonSpaceSinceNewline = false
@@ -916,13 +920,13 @@ function findInlineCloseAfterDest(text, from) {
   let nonSpaceSinceNewline = false
   while (i < text.length) {
     const ch = text[i]
-    if (ch === ' ' || ch === '\t' || ch === '\r') {
+    if (ch === ' ' || ch === '\t') {
       i += 1
-    } else if (ch === '\n') {
+    } else if (ch === '\n' || ch === '\r') {
       if (sawNewline && !nonSpaceSinceNewline) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: false }
       sawNewline = true
       nonSpaceSinceNewline = false
-      i += 1
+      i += ch === '\r' && text[i + 1] === '\n' ? 2 : 1
     } else {
       break
     }
@@ -953,13 +957,13 @@ function findInlineCloseAfterDest(text, from) {
       let aNonSpace = false
       while (i < text.length) {
         const ach = text[i]
-        if (ach === ' ' || ach === '\t' || ach === '\r') {
+        if (ach === ' ' || ach === '\t') {
           i += 1
-        } else if (ach === '\n') {
+        } else if (ach === '\n' || ach === '\r') {
           if (aSawNewline && !aNonSpace) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
           aSawNewline = true
           aNonSpace = false
-          i += 1
+          i += ach === '\r' && text[i + 1] === '\n' ? 2 : 1
         } else {
           break
         }
@@ -968,11 +972,12 @@ function findInlineCloseAfterDest(text, from) {
         ? { closeParen: i, titleOverLimit: titleLen > MAX_LINK_TITLE_LEN, sawTitleOpener: true }
         : { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
     }
-    if (ch === '\n') {
+    if (ch === '\n' || ch === '\r') {
       if (tSawNewline && !tNonSpace) return { closeParen: -1, titleOverLimit: false, sawTitleOpener: true }
       tSawNewline = true
       tNonSpace = false
-    } else if (ch !== '\r' && ch !== ' ' && ch !== '\t') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1
+    } else if (ch !== ' ' && ch !== '\t') {
       tNonSpace = true
     }
     i += 1
@@ -1222,26 +1227,27 @@ function isFenceCloserAt(lineSlice, relCol, relPos, fence) {
 // A line cursor tracks `{ pos, col, virtualSpaces }` where `pos` is the UTF-16 index
 // inside `line`, `col` is the physical column, and `virtualSpaces` holds unconsumed
 // spaces remaining from a tab split across a container boundary.
-function peekLineIndent(line, cur) {
-  let indent = cur.virtualSpaces
+function scanLineWhitespace(line, cur) {
   let c = cur.col + cur.virtualSpaces
   let p = cur.pos
   while (p < line.length) {
     const ch = line[p]
     if (ch === ' ') {
-      indent += 1
       c += 1
       p += 1
     } else if (ch === '\t') {
-      const w = 4 - (c % 4)
-      indent += w
-      c += w
+      c += 4 - (c % 4)
       p += 1
     } else {
       break
     }
   }
-  return { indent, nextPos: p, nextCol: c, blank: p >= line.length }
+  return { wsEndPos: p, wsEndCol: c, wsBlank: p >= line.length }
+}
+
+function peekLineIndent(line, cur) {
+  const { wsEndPos, wsEndCol, wsBlank } = scanLineWhitespace(line, cur)
+  return { indent: wsEndCol - cur.col, nextPos: wsEndPos, nextCol: wsEndCol, blank: wsBlank }
 }
 
 function advanceLineSpaces(line, cur, maxCount) {
@@ -1488,19 +1494,35 @@ function parseRefDefTitleAcrossLines(text, lines, startLineIdx, startPos) {
   return null
 }
 
+// Emit inline-code segment barriers for a GFM §4.10 table row: line bounds plus
+// every unescaped `|` cell separator (matching `countGfmTableCells` so inline
+// code spans never cross cell boundaries while `\|` remains inside a cell).
+function emitTableRowInlineBreaks(text, rowStart, rowEnd, lineStart, nextOffset, inlineBreaks) {
+  inlineBreaks.push([lineStart, lineStart])
+  for (let i = rowStart; i < rowEnd; i += 1) {
+    if (text[i] === '|' && !(i > rowStart && text[i - 1] === '\\')) {
+      inlineBreaks.push([i, i + 1])
+    }
+  }
+  inlineBreaks.push([nextOffset, nextOffset])
+}
+
 // Strip all leading CommonMark §4.7 link reference definitions from the front of
-// a paragraph's `lines` buffer (in place). Root definitions emit into `refDefs`,
-// `defRanges`, and `limitViolations` (preserving strict-mode limit diagnostics);
-// container definitions participate in block-boundary classification and CommonMark
-// label precedence (`seenRefKeys`) while keeping container targets excluded from
-// `refDefs`. Returns the number of lines remaining in `lines`.
-function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limitViolations) {
+// a paragraph's `lines` buffer (in place). Unindented root definitions emit into
+// `refDefs`, `defRanges`, and `limitViolations` (preserving strict-mode limit
+// diagnostics); container definitions and 4+-column continuation definitions
+// participate in block-boundary classification and CommonMark first-definition
+// label precedence (`seenRefKeys`) without emitting graph edges. Returns the
+// number of lines remaining in `lines`.
+function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limitViolations, seenLimitStarts) {
   let idx = 0
   while (idx < lines.length) {
     const first = lines[idx]
     if ((idx === 0 && first.indent > 3) || first.rawStart >= first.rawEnd || text[first.rawStart] !== '[') break
 
-    const isContainer = first.inContainer
+    // Only unindented (col <= 3) root definitions emit graph edges; container
+    // definitions and 4+-column continuation lines remain excluded from `refDefs`.
+    const isExcludedDef = first.inContainer || first.indent > 3
     const defStart = first.rawStart
     let labelEndLineIdx = -1
     let closeBracket = -1
@@ -1515,7 +1537,7 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limit
       if (li > idx) {
         labelLen += 1
         if (labelLen <= MAX_LINK_LABEL_LEN) rawLabel += '\n'
-        if (isContainer && labelLen > MAX_LINK_LABEL_LEN) {
+        if (isExcludedDef && labelLen > MAX_LINK_LABEL_LEN) {
           badLabel = true
           break
         }
@@ -1531,7 +1553,7 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limit
           if (labelLen + 2 <= MAX_LINK_LABEL_LEN) rawLabel += text.slice(i, i + 2)
           labelLen += 2
           i += 1
-          if (isContainer && labelLen > MAX_LINK_LABEL_LEN) {
+          if (isExcludedDef && labelLen > MAX_LINK_LABEL_LEN) {
             badLabel = true
             break
           }
@@ -1554,7 +1576,7 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limit
         }
         if (labelLen < MAX_LINK_LABEL_LEN) rawLabel += ch
         labelLen += 1
-        if (isContainer && labelLen > MAX_LINK_LABEL_LEN) {
+        if (isExcludedDef && labelLen > MAX_LINK_LABEL_LEN) {
           badLabel = true
           break
         }
@@ -1566,11 +1588,11 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limit
     if (closeBracket + 1 >= labelEndLine.rawEnd || text[closeBracket + 1] !== ':') break
 
     // CommonMark §4.7 limits valid labels to 999 characters, non-empty, non-whitespace-only.
-    // Ignore footnote definitions (`[^id]:`). For container definitions, reject >999 so
-    // invalid definitions remain paragraph text; for root definitions, allow parsing to
-    // emit `link-exceeds-scanner-limit`.
+    // Ignore footnote definitions (`[^id]:`). Excluded definitions reject >999 so they remain
+    // paragraph text; root definitions record `link-exceeds-scanner-limit` and stop stripping
+    // so the invalid definition also stays paragraph text rather than exposing following lines.
     if (labelLen === 0 || !hasNonWs || firstNonWs === '^') break
-    if (isContainer && labelLen > MAX_LINK_LABEL_LEN) break
+    if (isExcludedDef && labelLen > MAX_LINK_LABEL_LEN) break
 
     let destLineIdx = labelEndLineIdx
     let destCursor = closeBracket + 2
@@ -1669,33 +1691,43 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limit
       }
     }
 
+    if (labelLen > MAX_LINK_LABEL_LEN) {
+      if (!seenLimitStarts.has(defStart)) {
+        seenLimitStarts.add(defStart)
+        defRanges.push([defStart, defEnd])
+        recordLimitViolation(
+          limitViolations,
+          { start: defStart, end: defEnd },
+          `reference link label exceeds ${MAX_LINK_LABEL_LEN} UTF-16 code unit scanner limit`,
+        )
+      }
+      // CommonMark §4.7 rejects >999-character labels: stop stripping so the line
+      // remains paragraph text and cannot expose a following definition line.
+      break
+    }
+
     idx = endLineIdx + 1
     defRanges.push([defStart, defEnd])
 
-    if (isContainer) {
-      const key = normalizeRefLabel(rawLabel)
+    const key = normalizeRefLabel(rawLabel)
+    if (isExcludedDef) {
       if (key && !seenRefKeys.has(key)) seenRefKeys.add(key)
       continue
     }
 
-    if (labelLen > MAX_LINK_LABEL_LEN) {
-      recordLimitViolation(
-        limitViolations,
-        { start: defStart, end: defEnd },
-        `reference link label exceeds ${MAX_LINK_LABEL_LEN} UTF-16 code unit scanner limit`,
-      )
-      continue
-    }
     if (destOverLimit) {
-      recordLimitViolation(
-        limitViolations,
-        { start: defStart, end: defEnd },
-        `reference link destination exceeds ${MAX_LINK_DEST_LEN} UTF-16 code unit scanner limit`,
-      )
+      if (key && !seenRefKeys.has(key)) seenRefKeys.add(key)
+      if (!seenLimitStarts.has(defStart)) {
+        seenLimitStarts.add(defStart)
+        recordLimitViolation(
+          limitViolations,
+          { start: defStart, end: defEnd },
+          `reference link destination exceeds ${MAX_LINK_DEST_LEN} UTF-16 code unit scanner limit`,
+        )
+      }
       continue
     }
 
-    const key = normalizeRefLabel(rawLabel)
     if (!key || seenRefKeys.has(key)) continue
     seenRefKeys.add(key)
     const { href, fragment, rawHrefLength } = decodeAndSplitDest(rawTarget)
@@ -1714,21 +1746,32 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limit
 // Unified single-pass CommonMark 0.31.2 Phase 1 + GFM §4.10 block-structure and
 // link-reference-definition scanner from `bodyStart` to EOF. Shared by
 // `unclosedFenceAtEnd`, `unscannedRegionsAndRefDefs`, and `scanMarkdownLinksDetailed`
-// using a real container stack (`blockquote` and `list` frames with tab-exact column
-// advancement) plus paragraph-buffer §4.7 leading-definition stripping so nested
-// containers, fences, HTML blocks 1–7, GFM tables, Setext headings, lazy
-// continuations, and link reference definitions share ONE exact state machine.
+// using a real container stack (`blockquote` and `list` frames with monotone
+// tab-exact column advancement and O(1) blank-line list-run jumps) plus
+// paragraph-buffer §4.7 leading-definition stripping so nested containers,
+// fences, HTML blocks 1–7, GFM tables, Setext headings, lazy continuations,
+// inline-code boundaries, and link reference definitions share ONE state machine.
 function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
   const fenceRanges = []
   const htmlRanges = []
   const refDefs = new Map()
   const seenRefKeys = new Set()
+  const seenLimitStarts = new Set()
   const defRanges = []
+  const inlineBreaks = []
 
   const containers = [] // { kind: 'blockquote' } | { kind: 'list', padding, empty }
+  const specialIndices = [] // strictly increasing indices of blockquote or empty list frames
   let openBlockQuotes = 0
   let leaf = null // null | { kind: 'paragraph'|'fence'|'html15'|'html67'|'table'|'indented', ... }
-  let blankNoop = false
+
+  const pushBlankBreak = (start, end) => {
+    if (inlineBreaks.length > 0 && inlineBreaks[inlineBreaks.length - 1][1] === start) {
+      inlineBreaks[inlineBreaks.length - 1][1] = end
+    } else {
+      inlineBreaks.push([start, end])
+    }
+  }
 
   const closeLeaf = (endOffset) => {
     if (!leaf) return
@@ -1737,7 +1780,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
     } else if (leaf.kind === 'html15' || leaf.kind === 'html67') {
       htmlRanges.push([leaf.start, endOffset])
     } else if (leaf.kind === 'paragraph') {
-      stripLeadingRefDefs(text, leaf.lines, refDefs, seenRefKeys, defRanges, limitViolations)
+      stripLeadingRefDefs(text, leaf.lines, refDefs, seenRefKeys, defRanges, limitViolations, seenLimitStarts)
     }
     leaf = null
   }
@@ -1747,57 +1790,77 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       const popped = containers.pop()
       if (popped.kind === 'blockquote') openBlockQuotes -= 1
     }
+    while (specialIndices.length > 0 && specialIndices[specialIndices.length - 1] >= keepCount) {
+      specialIndices.pop()
+    }
   }
 
   let offset = bodyStart
+  let nextLf = text.indexOf('\n', bodyStart)
+  let nextCr = text.indexOf('\r', bodyStart)
   while (offset < text.length) {
     const lineStart = offset
-    const eol = text.indexOf('\n', lineStart)
-    const nextOffset = eol === -1 ? text.length : eol + 1
-    const rawLineEnd = eol === -1 ? text.length : (text[eol - 1] === '\r' ? eol - 1 : eol)
+    if (nextLf !== -1 && nextLf < lineStart) nextLf = text.indexOf('\n', lineStart)
+    if (nextCr !== -1 && nextCr < lineStart) nextCr = text.indexOf('\r', lineStart)
+    let rawLineEnd
+    let nextOffset
+    if (nextCr !== -1 && (nextLf === -1 || nextCr < nextLf)) {
+      rawLineEnd = nextCr
+      nextOffset = text[nextCr + 1] === '\n' ? nextCr + 2 : nextCr + 1
+    } else if (nextLf !== -1) {
+      rawLineEnd = nextLf
+      nextOffset = nextLf + 1
+    } else {
+      rawLineEnd = text.length
+      nextOffset = text.length
+    }
     const lineSlice = text.slice(lineStart, rawLineEnd)
     offset = nextOffset
 
     const cur = { pos: 0, col: 0, virtualSpaces: 0 }
-    if (blankNoop) {
-      const quick = peekLineIndent(lineSlice, cur)
-      if (quick.blank) continue
-      blankNoop = false
-    }
 
-    // Step 1: Match open containers outer-to-inner per CommonMark Appendix A.
+    // Step 1: Match open containers outer-to-inner per CommonMark Appendix A with
+    // a monotone whitespace scan (O(lineSlice.length) across deep list continuations)
+    // and O(1) blank-line jumps across runs of non-empty list frames (including inside
+    // block quotes) via `specialIndices`.
     let matched = 0
     let matchedBlank = false
+    let spCursor = 0
+    let ws = scanLineWhitespace(lineSlice, cur)
     while (matched < containers.length) {
       const c = containers[matched]
-      const p = peekLineIndent(lineSlice, cur)
       if (c.kind === 'blockquote') {
-        if (!p.blank && p.indent <= 3 && lineSlice[p.nextPos] === '>') {
-          cur.pos = p.nextPos + 1
-          cur.col = p.nextCol + 1
+        const indent = ws.wsEndCol - cur.col
+        if (!ws.wsBlank && indent <= 3 && lineSlice[ws.wsEndPos] === '>') {
+          cur.pos = ws.wsEndPos + 1
+          cur.col = ws.wsEndCol + 1
           cur.virtualSpaces = 0
           advanceLineSpaces(lineSlice, cur, 1)
+          ws = scanLineWhitespace(lineSlice, cur)
           matched += 1
         } else {
           break
         }
       } else {
         // List item container (CommonMark §5.2).
-        if (p.blank) {
+        if (ws.wsBlank) {
           if (c.empty) break
+          while (spCursor < specialIndices.length && specialIndices[spCursor] < matched) spCursor += 1
+          matched = spCursor < specialIndices.length ? specialIndices[spCursor] : containers.length
           cur.pos = lineSlice.length
           cur.virtualSpaces = 0
-          matched += 1
           matchedBlank = true
-          // Remaining non-empty list items also match a blank line unless a blockquote
-          // or empty list item sits deeper inside `containers`.
-          if (openBlockQuotes === 0) {
-            while (matched < containers.length && !containers[matched].empty) matched += 1
-            break
-          }
-        } else if (p.indent >= c.padding) {
+          break
+        }
+        const indent = ws.wsEndCol - cur.col
+        if (indent >= c.padding) {
           advanceLineSpaces(lineSlice, cur, c.padding)
-          c.empty = false
+          if (c.empty) {
+            c.empty = false
+            if (specialIndices.length > 0 && specialIndices[specialIndices.length - 1] === matched) {
+              specialIndices.pop()
+            }
+          }
           matched += 1
         } else {
           break
@@ -1813,15 +1876,18 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         closeLeaf(lineStart)
         truncateContainers(matched)
         allMatched = true
+        inlineBreaks.push([lineStart, lineStart])
       } else if (leaf.kind === 'fence') {
-        const p = matchedBlank ? { blank: true } : peekLineIndent(lineSlice, cur)
+        const p = matchedBlank ? { blank: true } : { blank: ws.wsBlank, indent: ws.wsEndCol - cur.col, nextPos: ws.wsEndPos }
         if (!p.blank && p.indent <= 3 && isFenceCloserAt(lineSlice, p.indent, p.nextPos, leaf)) {
           closeLeaf(nextOffset)
         }
         continue
       } else if (leaf.kind === 'html67') {
-        const p = matchedBlank ? { blank: true } : peekLineIndent(lineSlice, cur)
-        if (p.blank) closeLeaf(lineStart)
+        if (matchedBlank || ws.wsBlank) {
+          closeLeaf(lineStart)
+          pushBlankBreak(lineStart, nextOffset)
+        }
         continue
       } else if (leaf.kind === 'html15') {
         if (!matchedBlank && leaf.endCheck(lineSlice.slice(cur.pos))) {
@@ -1829,20 +1895,26 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         }
         continue
       } else if (leaf.kind === 'indented') {
-        const p = matchedBlank ? { blank: true } : peekLineIndent(lineSlice, cur)
-        if (p.blank || p.indent >= 4) continue
+        const p = matchedBlank ? { blank: true } : { blank: ws.wsBlank, indent: ws.wsEndCol - cur.col }
+        if (p.blank) {
+          pushBlankBreak(lineStart, nextOffset)
+          continue
+        }
+        if (p.indent >= 4) continue
         leaf = null
+        inlineBreaks.push([lineStart, lineStart])
       } else if (leaf.kind === 'table') {
-        const p = matchedBlank ? { blank: true } : peekLineIndent(lineSlice, cur)
+        const p = matchedBlank
+          ? { blank: true }
+          : { blank: ws.wsBlank, indent: ws.wsEndCol - cur.col, nextPos: ws.wsEndPos, nextCol: ws.wsEndCol }
         if (p.blank) {
           leaf = null
-          if (openBlockQuotes === 0 && (containers.length === 0 || !containers[containers.length - 1].empty)) {
-            blankNoop = true
-          }
+          pushBlankBreak(lineStart, nextOffset)
           continue
         }
         if (p.indent >= 4) {
           leaf = { kind: 'indented' }
+          inlineBreaks.push([lineStart, lineStart])
           continue
         }
         // Check whether a block-level structure interrupts the GFM table; if not, stay a table row.
@@ -1856,8 +1928,12 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
             (matchHtmlBlock1To5EndPredicate(lineSlice, p.nextPos) !== null ||
               matchHtmlBlockType6Or7(lineSlice, p.nextPos, true) > 0)) ||
           matchListMarkerAt(lineSlice, p, false) !== null
-        if (!tableInterrupted) continue
+        if (!tableInterrupted) {
+          emitTableRowInlineBreaks(text, lineStart + p.nextPos, rawLineEnd, lineStart, nextOffset, inlineBreaks)
+          continue
+        }
         leaf = null
+        inlineBreaks.push([lineStart, lineStart])
       }
     }
 
@@ -1876,16 +1952,18 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         truncateContainers(matched)
         allMatched = true
       }
+      inlineBreaks.push([lineStart, lineStart])
     }
 
+    let p = matchedBlank
+      ? { blank: true, indent: 0, nextPos: lineSlice.length, nextCol: cur.col }
+      : { blank: ws.wsBlank, indent: ws.wsEndCol - cur.col, nextPos: ws.wsEndPos, nextCol: ws.wsEndCol }
+
     while (true) {
-      const p = matchedBlank ? { blank: true, indent: 0, nextPos: lineSlice.length, nextCol: cur.col } : peekLineIndent(lineSlice, cur)
       if (p.blank) {
         if (leaf) closeLeaf(lineStart)
         if (!allMatched) truncateContainers(matched)
-        if (openBlockQuotes === 0 && leaf === null && (containers.length === 0 || !containers[containers.length - 1].empty)) {
-          blankNoop = true
-        }
+        pushBlankBreak(lineStart, nextOffset)
         break
       }
 
@@ -1899,6 +1977,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
             indent: p.indent,
             inContainer: matched > 0 || openedContainerOnLine,
           })
+          leaf.totalChars += rawLineEnd - (lineStart + p.nextPos) + 1
         } else {
           closeUnmatchedForNewBlock()
           leaf = { kind: 'indented' }
@@ -1911,6 +1990,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       // 1. Block quote marker (`>`).
       if (ch === '>') {
         closeUnmatchedForNewBlock()
+        specialIndices.push(containers.length)
         containers.push({ kind: 'blockquote' })
         openBlockQuotes += 1
         openedContainerOnLine = true
@@ -1920,12 +2000,14 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         cur.col = p.nextCol + 1
         cur.virtualSpaces = 0
         advanceLineSpaces(lineSlice, cur, 1)
+        p = peekLineIndent(lineSlice, cur)
         continue
       }
 
       // 2. ATX heading (`#`).
       if (ch === '#' && isAtxHeadingAt(lineSlice, p.nextPos)) {
         closeUnmatchedForNewBlock()
+        inlineBreaks.push([nextOffset, nextOffset])
         break
       }
 
@@ -1956,10 +2038,39 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           }
           break
         }
-        // CommonMark §4.6: type-7 HTML cannot interrupt an open paragraph (including
-        // lazy container paragraphs, matching CommonMark.js and markdown-it).
-        const allowType7 = !(leaf?.kind === 'paragraph')
-        const htmlKind = matchHtmlBlockType6Or7(lineSlice, p.nextPos, allowType7)
+        // CommonMark §4.6: type-6 HTML can interrupt a paragraph; type-7 HTML cannot
+        // interrupt a paragraph that has real non-definition content (including lazy
+        // container paragraphs, matching CommonMark.js and markdown-it), but CAN start
+        // when the buffered paragraph consists solely of §4.7 link definitions.
+        let htmlKind = matchHtmlBlockType6Or7(lineSlice, p.nextPos, false)
+        if (htmlKind === 0 && matchHtmlBlockType6Or7(lineSlice, p.nextPos, true) === 7) {
+          if (leaf?.kind !== 'paragraph') {
+            htmlKind = 7
+          } else if (!leaf.cannotBeDefOnly) {
+            const remaining = stripLeadingRefDefs(
+              text,
+              leaf.lines,
+              refDefs,
+              seenRefKeys,
+              defRanges,
+              limitViolations,
+              seenLimitStarts,
+            )
+            if (remaining === 0) {
+              leaf = null
+              htmlKind = 7
+            } else {
+              const firstRem = leaf.lines[0]
+              if (
+                firstRem.rawStart >= firstRem.rawEnd ||
+                text[firstRem.rawStart] !== '[' ||
+                leaf.totalChars > MAX_LINK_LABEL_LEN + 2
+              ) {
+                leaf.cannotBeDefOnly = true
+              }
+            }
+          }
+        }
         if (htmlKind > 0) {
           closeUnmatchedForNewBlock()
           leaf = { kind: 'html67', start: lineStart + p.nextPos }
@@ -1970,9 +2081,18 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       // 5. Setext heading underline (only when all containers matched an open paragraph
       // with at least one content line remaining after stripping leading §4.7 definitions).
       if (allMatched && leaf?.kind === 'paragraph' && (ch === '=' || ch === '-') && isSetextUnderlineAt(lineSlice, p.nextPos)) {
-        const remaining = stripLeadingRefDefs(text, leaf.lines, refDefs, seenRefKeys, defRanges, limitViolations)
+        const remaining = stripLeadingRefDefs(
+          text,
+          leaf.lines,
+          refDefs,
+          seenRefKeys,
+          defRanges,
+          limitViolations,
+          seenLimitStarts,
+        )
         if (remaining > 0) {
           leaf = null
+          inlineBreaks.push([lineStart, nextOffset])
           break
         }
         // Paragraph consisted solely of definitions: fall through so `---` can be a
@@ -1983,35 +2103,17 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       // 6. Thematic break (`---`, `***`, `___`).
       if ((ch === '*' || ch === '-' || ch === '_') && isThematicBreakAt(p.nextPos)) {
         closeUnmatchedForNewBlock()
+        inlineBreaks.push([lineStart, nextOffset])
         break
       }
 
-      // 7. GFM §4.10 table delimiter row following an open paragraph in the same container.
-      // Check header-row indent (<= 3) and cell count before stripping leading definitions
-      // so `stripLeadingRefDefs` runs at most once per paragraph (strictly O(N)).
-      if (allMatched && leaf?.kind === 'paragraph') {
-        const delimCells = parseGfmTableDelimiterCellCount(lineSlice, p.nextPos)
-        if (delimCells > 0) {
-          const headerEntry = leaf.lines[leaf.lines.length - 1]
-          if (headerEntry.indent <= 3) {
-            const headerSlice = text.slice(headerEntry.rawStart, headerEntry.rawEnd)
-            if (headerSlice.trim().length > 0 && countGfmTableCells(headerSlice) === delimCells) {
-              const remaining = stripLeadingRefDefs(text, leaf.lines, refDefs, seenRefKeys, defRanges, limitViolations)
-              if (remaining > 0) {
-                leaf = { kind: 'table' }
-                break
-              }
-              leaf = null
-            }
-          }
-        }
-      }
-
-      // 8. List item marker (CommonMark §5.2 / §5.3).
+      // 7. List item marker (CommonMark §5.2 / §5.3). Checked before GFM table delimiter
+      // rows so `- | - |` interrupts as a bullet list item rather than a table delimiter.
       const interruptingPara = allMatched && leaf?.kind === 'paragraph'
       const lm = matchListMarkerAt(lineSlice, p, interruptingPara)
       if (lm) {
         closeUnmatchedForNewBlock()
+        if (lm.isEmpty) specialIndices.push(containers.length)
         containers.push({ kind: 'list', padding: lm.padding, empty: lm.isEmpty })
         openedContainerOnLine = true
         matched = containers.length
@@ -2021,7 +2123,47 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         cur.virtualSpaces = 0
         advanceLineSpaces(lineSlice, cur, lm.spacesAfterMarker)
         if (lm.isEmpty) break
+        p = peekLineIndent(lineSlice, cur)
         continue
+      }
+
+      // 8. GFM §4.10 table delimiter row following an open paragraph in the same container.
+      // Check header-row indent (<= 3) and cell count before stripping leading definitions
+      // from lines preceding the header row (an accepted table header belongs to the
+      // table, not definition extraction; guarantees O(N) stripping per paragraph).
+      if (allMatched && leaf?.kind === 'paragraph') {
+        const delimCells = parseGfmTableDelimiterCellCount(lineSlice, p.nextPos)
+        if (delimCells > 0) {
+          const headerEntry = leaf.lines[leaf.lines.length - 1]
+          if (headerEntry.indent <= 3) {
+            const headerSlice = text.slice(headerEntry.rawStart, headerEntry.rawEnd)
+            if (headerSlice.trim().length > 0 && countGfmTableCells(headerSlice) === delimCells) {
+              if (leaf.lines.length > 1) {
+                const preceding = leaf.lines.slice(0, -1)
+                stripLeadingRefDefs(
+                  text,
+                  preceding,
+                  refDefs,
+                  seenRefKeys,
+                  defRanges,
+                  limitViolations,
+                  seenLimitStarts,
+                )
+              }
+              emitTableRowInlineBreaks(
+                text,
+                headerEntry.rawStart,
+                headerEntry.rawEnd,
+                headerEntry.lineStart,
+                headerEntry.nextOffset,
+                inlineBreaks,
+              )
+              inlineBreaks.push([lineStart, nextOffset])
+              leaf = { kind: 'table' }
+              break
+            }
+          }
+        }
       }
 
       // 9. Ordinary paragraph line (either continuing/lazily continuing `leaf`, or
@@ -2036,9 +2178,15 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       }
       if (leaf?.kind === 'paragraph') {
         leaf.lines.push(lineEntry)
+        leaf.totalChars += rawLineEnd - lineEntry.rawStart + 1
       } else {
         if (!allMatched) truncateContainers(matched)
-        leaf = { kind: 'paragraph', lines: [lineEntry] }
+        leaf = {
+          kind: 'paragraph',
+          lines: [lineEntry],
+          totalChars: rawLineEnd - lineEntry.rawStart + 1,
+          cannotBeDefOnly: false,
+        }
       }
       break
     }
@@ -2053,7 +2201,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
   } else {
     closeLeaf(text.length)
   }
-  return { fenceRanges, openFence, htmlRanges, refDefs, defRanges }
+  return { fenceRanges, openFence, htmlRanges, refDefs, defRanges, inlineBreaks }
 }
 
 // Confirm whether an unangled balanced/escaped destination that already exceeded
@@ -2110,7 +2258,7 @@ function scanInlineMarkdownLinks(text, skipped, beginsInside, limitViolations) {
   let nextOpenParen = text.indexOf('(')
   let nextBackslash = text.indexOf('\\')
   let nextHash = text.indexOf('#')
-  const blankLineRe = /\n[ \t]*\r?\n/g
+  const blankLineRe = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)/g
   let nextBlankLine = -1
   let blankScannedTo = 0
   const findNextBlankLine = (from) => {
@@ -2160,15 +2308,15 @@ function scanInlineMarkdownLinks(text, skipped, beginsInside, limitViolations) {
     let leadInvalid = false
     while (destStart < text.length) {
       const ch = text[destStart]
-      if (ch === ' ' || ch === '\t' || ch === '\r') {
+      if (ch === ' ' || ch === '\t') {
         destStart += 1
-      } else if (ch === '\n') {
+      } else if (ch === '\n' || ch === '\r') {
         if (leadNewline) {
           leadInvalid = true
           break
         }
         leadNewline = true
-        destStart += 1
+        destStart += ch === '\r' && text[destStart + 1] === '\n' ? 2 : 1
       } else {
         break
       }
@@ -2439,11 +2587,16 @@ function scanReferenceMarkdownLinks(text, skipped, consumed, embedSpans, refDefs
   let cursor = 0
   let prevClose = -1
   let lineStart = 0
-  let nextNewline = text.indexOf('\n')
+  let nextLf = text.indexOf('\n')
+  let nextCr = text.indexOf('\r')
   const lineStartFor = (pos) => {
-    while (nextNewline !== -1 && nextNewline < pos) {
-      lineStart = nextNewline + 1
-      nextNewline = text.indexOf('\n', lineStart)
+    while (true) {
+      if (nextLf !== -1 && nextLf < lineStart) nextLf = text.indexOf('\n', lineStart)
+      if (nextCr !== -1 && nextCr < lineStart) nextCr = text.indexOf('\r', lineStart)
+      const eol =
+        nextCr !== -1 && (nextLf === -1 || nextCr < nextLf) ? nextCr : nextLf
+      if (eol === -1 || eol >= pos) break
+      lineStart = text[eol] === '\r' && text[eol + 1] === '\n' ? eol + 2 : eol + 1
     }
     return lineStart
   }
@@ -2557,8 +2710,8 @@ function scanReferenceMarkdownLinks(text, skipped, consumed, embedSpans, refDefs
 }
 
 function frontMatterEnd(text) {
-  if (!/^---\r?\n/.test(text)) return 0
-  const closeRe = /\r?\n---[ \t]*\r?\n/g
+  if (!/^---(?:\r\n|\r(?!\n)|\n)/.test(text)) return 0
+  const closeRe = /(?:\r\n|\r(?!\n)|\n)---[ \t]*(?:\r\n|\r(?!\n)|\n)/g
   closeRe.lastIndex = 3
   const close = closeRe.exec(text)
   return close ? close.index + close[0].length : 0
@@ -2585,41 +2738,54 @@ function unscannedRegionsAndRefDefs(text, limitViolations) {
   for (const hr of scanned.htmlRanges) blockRanges.push(hr)
   const ranges = [...blockRanges]
 
-  // Inline code between the block ranges. Share ONE monotone backtick cursor and
-  // ONE blank-line cursor across all segments so documents with many `~~~` fenced
-  // blocks and no backticks scan in linear time rather than rescanning to EOF per gap.
-  const blocks = [...blockRanges].sort((a, b) => a[0] - b[0])
+  // Inline code between unscanned block ranges, reference definitions, and
+  // recognized block/table-cell boundaries. Share ONE monotone backtick cursor
+  // and skip barrier sorting entirely when the document contains no backticks.
   const runRe = /`+/g
-  const blankRe = /\n[ \t]*\r?\n/g
   runRe.lastIndex = bodyStart
   let nextRun = runRe.exec(text)
-  let nextBlank = null
-  let blankScannedTo = bodyStart
-  const findBlankAtOrAfter = (pos) => {
-    if (nextBlank && nextBlank.index >= pos) return nextBlank.index
-    if (blankScannedTo >= text.length) return -1
-    blankRe.lastIndex = Math.max(pos, blankScannedTo)
-    nextBlank = blankRe.exec(text)
-    if (nextBlank) {
-      blankScannedTo = nextBlank.index + 1
-      return nextBlank.index
+  if (nextRun) {
+    const barrierInput = []
+    for (const r of blockRanges) {
+      if (r[0] >= bodyStart) barrierInput.push(r)
     }
-    blankScannedTo = text.length
-    return -1
-  }
-  let segmentStart = bodyStart
-  for (const [blockStart, blockEnd] of [...blocks.filter(([start]) => start >= bodyStart), [text.length, text.length]]) {
-    if (segmentStart < blockStart) {
-      if (nextRun && nextRun.index < segmentStart) {
-        runRe.lastIndex = segmentStart
-        nextRun = runRe.exec(text)
-      }
-      if (!nextRun) break
-      if (nextRun.index < blockStart) {
-        nextRun = inlineCodeRanges(text, segmentStart, blockStart, ranges, runRe, nextRun, findBlankAtOrAfter)
-      }
+    for (const r of scanned.defRanges) {
+      if (r[0] >= bodyStart) barrierInput.push(r)
     }
-    segmentStart = Math.max(segmentStart, blockEnd)
+    for (const r of scanned.inlineBreaks) {
+      if (r[0] >= bodyStart) barrierInput.push(r)
+    }
+    barrierInput.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    barrierInput.push([text.length, text.length])
+    const blankRe = /(?:\r\n|\r(?!\n)|\n)[ \t]*(?:\r\n|\r(?!\n)|\n)/g
+    let nextBlank = null
+    let blankScannedTo = bodyStart
+    const findBlankAtOrAfter = (pos) => {
+      if (nextBlank && nextBlank.index >= pos) return nextBlank.index
+      if (blankScannedTo >= text.length) return -1
+      blankRe.lastIndex = Math.max(pos, blankScannedTo)
+      nextBlank = blankRe.exec(text)
+      if (nextBlank) {
+        blankScannedTo = nextBlank.index + 1
+        return nextBlank.index
+      }
+      blankScannedTo = text.length
+      return -1
+    }
+    let segmentStart = bodyStart
+    for (const [blockStart, blockEnd] of barrierInput) {
+      if (segmentStart < blockStart) {
+        if (nextRun && nextRun.index < segmentStart) {
+          runRe.lastIndex = segmentStart
+          nextRun = runRe.exec(text)
+        }
+        if (!nextRun) break
+        if (nextRun.index < blockStart) {
+          nextRun = inlineCodeRanges(text, segmentStart, blockStart, ranges, runRe, nextRun, findBlankAtOrAfter)
+        }
+      }
+      segmentStart = Math.max(segmentStart, blockEnd)
+    }
   }
   return {
     allRanges: ranges.sort((a, b) => a[0] - b[0]),

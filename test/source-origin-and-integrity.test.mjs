@@ -2025,3 +2025,172 @@ a
   )
   assert.ok(performance.now() - t0 < 2000, 'nested-container blank runs and alternating GFM delimiters must stay linear')
 })
+
+test('strict links enforce list-vs-table and table-header precedence, def-only quote type-7 HTML, 4-col continuation ownership, inline-code block/cell boundaries, Unicode case-fold precedence, CR line endings, and linear container scaling (Sol R16 1..7, Opus R16-1..3)', (t) => {
+  const sample = makeSampleProject(t)
+  const overLabel = 'a'.repeat(1000)
+  const overDest = `./${'d'.repeat(4100)}.md`
+  const body = `---
+title: Round 17 scanner semantics and inline-code boundaries
+summary: Verifies Sol R16 1..7 and Opus R16-1..3 across LF, CRLF, and standalone CR.
+kg:
+  id: sample-workspace:r17-phase1
+  type: guide
+  status: active
+  audience: private
+---
+
+[u1][s16-2a] [u2][s16-2b] [u3][s16-2c] [u4][s16-2d] [u5][s16-2e]
+[u6][s16-3a] [u7][s16-3b] [u8][s16-3c]
+[u9][s16-4a] [u10][s16-4b] [u11][s16-4c]
+[u12][ss] [u13][ss-root] [u14][over-dest-dup] [u15][after-over-label]
+
+> | x | y |
+> - | - |
+[s16-2a]: ./ignored-s16-2a.md
+
+- | x | y |
+  - | - |
+[s16-2b]: ./ignored-s16-2b.md
+
+| x | y |
+- | - |
+[s16-2c]: ./ignored-s16-2c.md
+
+[s16-2d]: ./ignored-s16-2d.md "a|b"
+| - | - |
+
+[s16-2e]: ./missing-s16-2e.md
+| x | y |
+| - | - |
+
+- > [c3a]: ./ignored-c3a.md
+    <custom/>
+[s16-3a]: ./missing-s16-3a.md
+
+- > prose
+    <custom/>
+[s16-3b]: ./ignored-s16-3b.md
+
+[c3c]: ./ignored-c3c.md
+<custom/>
+[s16-3c]: ./ignored-s16-3c.md
+
+prose
+> 42. [c4a]: <>
+    [s16-4a]: ./ignored-s16-4a.md
+
+> 42. [c4b]: <>
+    [s16-4b]: ./ignored-s16-4b.md
+
+> [c4c]: <>
+[s16-4c]: ./missing-s16-4c.md
+
+[t-backtick]: ./ignored-title-backtick.md "\`"
+[u-tb][s16-5a]
+\`end\`
+
+> \`open
+>
+> [u-qb][s16-5b]
+> close\`
+
+\`open
+# h [u-atx][s16-5c]
+close\`
+
+| \`a | [u-th][s16-5d] | b\` |
+| - | - | - |
+
+| h1 | h2 | h3 |
+| - | - | - |
+| \`a | [u-tb2][s16-5e] | b\` |
+
+| \`a\\|[u-esc][s16-5f]\\|b\` | x |
+| - | - |
+
+[s16-5a]: ./missing-s16-5a.md
+[s16-5b]: ./missing-s16-5b.md
+[s16-5c]: ./missing-s16-5c.md
+[s16-5d]: ./missing-s16-5d.md
+[s16-5e]: ./missing-s16-5e.md
+[s16-5f]: ./ignored-s16-5f.md
+
+> [ß]: ./ignored-container-eszett.md
+
+[ss]: ./ignored-later-root-ss.md
+
+[ss-root]: ./missing-ss-root-control.md
+
+[over-dest-dup]: ${overDest}
+
+[over-dest-dup]: ./ignored-after-over-dest.md
+
+[${overLabel}]: ./ignored-over-label.md
+[after-over-label]: ./ignored-after-over-label.md
+`
+  const checkErrors = (label) => {
+    const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+    const errors = unresolvedLinkErrors(project)
+    const limitErrors = errors.filter((e) => e.includes('link-exceeds-scanner-limit'))
+    const unresolved = errors.filter((e) => e.includes('link-target-unresolved'))
+    assert.equal(limitErrors.length, 2, `[${label}] expected 2 limit diagnostics (over-dest + over-label), got:\n${errors.join('\n')}`)
+    const expectedMissing = [
+      'missing-s16-2e.md',
+      'missing-s16-3a.md',
+      'missing-s16-4c.md',
+      'missing-s16-5a.md',
+      'missing-s16-5b.md',
+      'missing-s16-5c.md',
+      'missing-s16-5d.md',
+      'missing-s16-5e.md',
+      'missing-ss-root-control.md',
+    ]
+    assert.equal(
+      unresolved.length,
+      expectedMissing.length,
+      `[${label}] expected ${expectedMissing.length} unresolved errors, got ${unresolved.length}:\n${errors.join('\n')}`,
+    )
+    for (const name of expectedMissing) {
+      assert.ok(
+        unresolved.some((e) => e.includes(name)),
+        `[${label}] expected unresolved error for ${name}, got:\n${errors.join('\n')}`,
+      )
+    }
+    assert.equal(
+      errors.some((e) => e.includes('ignored-')),
+      false,
+      `[${label}] unexpected literal/suppressed diagnostic:\n${errors.join('\n')}`,
+    )
+  }
+
+  fs.writeFileSync(path.join(sample.dir, 'content/r17-phase1.md'), body)
+  checkErrors('LF')
+  fs.writeFileSync(path.join(sample.dir, 'content/r17-phase1.md'), body.replace(/\n/g, '\r\n'))
+  checkErrors('CRLF')
+
+  // Verify root `[ẞ]` matches `[x][ss]` (CommonMark §4.7 Unicode case folding) and
+  // standalone CR line endings suppress inline links inside multiline definition titles (Sol P3 #6/#7, Opus R16-2).
+  assert.deepEqual(
+    scanMarkdownLinks('[ẞ]: ./first.md\n\n[ss]: ./second.md\n\n[x][ss]\n').map((x) => x.href),
+    ['./first.md'],
+  )
+  assert.deepEqual(
+    scanMarkdownLinks('> [a]: ./a.md\r> "title\r> [bad](./missing.md)"\r'),
+    [],
+  )
+  assert.deepEqual(
+    scanMarkdownLinks('> [a]: ./a.md\r> "title"\r[r]: ./ok.md\r\r[u][r]\r').map((x) => x.href),
+    ['./ok.md'],
+  )
+
+  // Verify linear scaling for Sol P2 #1 (deep non-blank list continuations) and
+  // Opus R16-1 (deep bullet/ordered lists inside block quotes followed by 80k `>` blank lines, LF and CRLF).
+  const t0 = performance.now()
+  assert.deepEqual(scanMarkdownLinks(`${'- '.repeat(8000)}x\n${' '.repeat(16000)}cont\n`), [])
+  assert.deepEqual(scanMarkdownLinks(`> ${'- '.repeat(80000)}x\n${'>\n'.repeat(80000)}`), [])
+  assert.deepEqual(scanMarkdownLinks(`> ${'- '.repeat(80000)}x\r\n${'>\r\n'.repeat(80000)}`), [])
+  assert.deepEqual(scanMarkdownLinks(`> ${'1. '.repeat(50000)}x\n${'>\n'.repeat(50000)}`), [])
+  assert.deepEqual(scanMarkdownLinks(`[a\n${'<custom/>\n'.repeat(50000)}`), [])
+  assert.ok(performance.now() - t0 < 2000, 'deep list continuations and quoted blank runs must stay linear')
+})
