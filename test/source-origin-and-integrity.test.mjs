@@ -8,6 +8,7 @@ import test from 'node:test'
 import {
   buildKnowledgeGraph,
   scanMarkdownLinks,
+  unclosedFenceAtEnd,
 } from '../src/graph/knowledge-graph.mjs'
 import * as stableGraphModule from '../src/graph/graph.mjs'
 import { buildCanonicalGraph } from '../src/graph/graph.mjs'
@@ -628,21 +629,38 @@ test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments wh
   assert.deepEqual(scanMarkdownLinks('[x][r]\n\n[r]: ./real.md "see [in-title](./ignored-in-def-title.md)"\n').map((l) => l.href), ['./real.md'])
   assert.deepEqual(scanMarkdownLinks('[x][r]\n\n[r]: ./real.md\n"see [next-title](./ignored-next-title.md)"\n').map((l) => l.href), ['./real.md'])
 
-  // Sol R10 A10-1 & Opus R10 A10-N1: Setext underlines only close open top-level paragraphs,
-  // never list items, block quotes, type 6/7 HTML blocks, or GFM tables.
+  // Sol R10 A10-1, R11 A11-1..A11-3 & Opus R10 A10-N1, R11 A11-N1/A11-N2:
+  // Setext underlines only close open top-level paragraphs, never list items,
+  // block quotes, type 6/7 HTML blocks, or GFM tables. Under GFM §4.10, a non-blank
+  // line without `|` after a table stays a table row (never a ref def), and mismatched
+  // cell counts never start a table. Under CommonMark §5.3, `2.` cannot interrupt a
+  // paragraph, and under §6.6 autolinks like `<https://example.com>` are not type 7 HTML.
   assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n- item\n${'='.repeat(3)}\n[r]: ./not-after-list.md\n`), [])
   assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n> quote\n${'='.repeat(3)}\n[r]: ./not-after-quote.md\n`), [])
   assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n<div>\n${'='.repeat(3)}\n[r]: ./not-after-div.md\n`), [])
+  assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n<custom-tag class="ok">\n${'='.repeat(3)}\n[r]: ./not-after-type7.md\n`), [])
+  assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n<https://example.com>\n${'='.repeat(3)}\n[r]: ./after-autolink-setext.md\n`).map((l) => l.href), ['./after-autolink-setext.md'])
+  assert.deepEqual(scanMarkdownLinks(`[x][r]\n\nParagraph\n2. item\n${'='.repeat(3)}\n[r]: ./after-ordered2-setext.md\n`).map((l) => l.href), ['./after-ordered2-setext.md'])
+  assert.deepEqual(scanMarkdownLinks(`[x][r]\n\nParagraph\n1. item\n${'='.repeat(3)}\n[r]: ./not-after-ordered1.md\n`), [])
   assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n| a | b |\n|---|---|\n| 1 | 2 |\n${'='.repeat(3)}\n[r]: ./not-after-table-eq.md\n`), [])
-  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n| a | b |\n|---|---|\n| 1 | 2 |\n[r]: ./after-table.md\n').map((l) => l.href), ['./after-table.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n| a | b |\n|---|---|\n| 1 | 2 |\n[r]: ./not-after-table-row.md\n'), [])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\na | b\n|---|\n[r]: ./not-after-mismatched-table.md\n'), [])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n[r]: ./after-table-blank.md\n').map((l) => l.href), ['./after-table-blank.md'])
 
-  // Sol R10 A10-2: active block ownership between HTML blocks 1–5 and fenced code blocks.
+  // Sol R10 A10-2 & R11 A11-4: unified block ownership across fences and HTML block types 1–7,
+  // including list-item outdent closure (CommonMark §5.2) and unclosedFenceAtEnd parity.
   assert.deepEqual(scanMarkdownLinks('[x][r]\n\n<!--\n```js\n-->\n[r]: ./after-comment-fence.md\n').map((l) => l.href), ['./after-comment-fence.md'])
   assert.deepEqual(scanMarkdownLinks('[x][r]\n\n<!--\n```\n```\n[r]: ./inside-comment-fence.md\n-->\n'), [])
   assert.deepEqual(scanMarkdownLinks('[x][r]\n\n```md\n<!--\n```\n[r]: ./after-fence-comment.md\n').map((l) => l.href), ['./after-fence-comment.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n<div>\n```js\n[ignored](./inside-div.md)\n</div>\n\n[r]: ./after-div-fence.md\n').map((l) => l.href), ['./after-div-fence.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n<custom-tag>\n```js\n</custom-tag>\n\n[r]: ./after-type7-fence.md\n').map((l) => l.href), ['./after-type7-fence.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n- item\n\n  <div>\n```js\ncode\n```\n[r]: ./after-outdented-div-fence.md\n').map((l) => l.href), ['./after-outdented-div-fence.md'])
+  assert.deepEqual(unclosedFenceAtEnd('- item\n\n  <div>\n```js\nopen code\n'), { char: '`', length: 3, indent: 0 })
+  assert.equal(unclosedFenceAtEnd('<custom-tag>\n```js\n</custom-tag>\n\n'), null)
 
-  // Opus R10 A10-N2: unclosed HTML block indented inside a list item closes when the list item ends.
+  // Opus R10 A10-N2 & type 6 list outdent: HTML blocks indented inside a list item close on outdent.
   assert.deepEqual(scanMarkdownLinks('- item\n\n  <!-- note\n\n[a][r]\n\n[r]: ./after-list-comment.md\n').map((l) => l.href), ['./after-list-comment.md'])
+  assert.deepEqual(scanMarkdownLinks('[a][r]\n\n- item\n  <div>\n[r]: ./after-list-div.md\n').map((l) => l.href), ['./after-list-div.md'])
 })
 
 test('strict links enforce angle-escaped destinations, unescaped reference destinations, and outer links wrapping images (Sol R7 A7-2/A7-3)', (t) => {
@@ -694,6 +712,12 @@ kg:
 - [i][after-comment-unclosed-fence]
 - [j][inside-comment-paired-fence]
 - [k][after-list-unclosed-comment]
+- [l][after-table-adjacent]
+- [m][after-autolink-setext]
+- [n][after-type7-setext]
+- [o][after-ordered2-setext]
+- [p][after-list-div-outdent-fence]
+- [q][after-type7-fence]
 
 [rel]: ./release\\(1\\).md "title with [ignored](./ignored-def-title.md)"
 [rel-hash]: ./release\\(1\\).md\\#section
@@ -724,6 +748,38 @@ ${'='.repeat(3)}
 ${'='.repeat(3)}
 [after-table-eq]: ./ignored-after-table-eq.md
 
+| a | b |
+|---|---|
+| 1 | 2 |
+[after-table-adjacent]: ./ignored-after-table-adjacent.md
+
+<https://example.com>
+${'='.repeat(3)}
+[after-autolink-setext]: ./missing-after-autolink-setext.md
+
+<custom-tag class="ok">
+${'='.repeat(3)}
+[after-type7-setext]: ./ignored-after-type7-setext.md
+
+Paragraph line
+2. ordered line
+${'='.repeat(3)}
+[after-ordered2-setext]: ./missing-after-ordered2-setext.md
+
+- list item before outdented fence
+
+  <div>
+\`\`\`js
+code
+\`\`\`
+[after-list-div-outdent-fence]: ./missing-after-list-div-outdent-fence.md
+
+<custom-tag>
+\`\`\`js
+</custom-tag>
+
+[after-type7-fence]: ./missing-after-type7-fence.md
+
 <!--
 \`\`\`js
 -->
@@ -751,7 +807,7 @@ ${'='.repeat(7)}
   )
   const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
   const errors = unresolvedLinkErrors(project)
-  assert.equal(errors.length, 7, `expected exactly 7 unresolved link errors, got:\n${errors.join('\n')}`)
+  assert.equal(errors.length, 11, `expected exactly 11 unresolved link errors, got:\n${errors.join('\n')}`)
   assert.ok(errors.some((e) => e.includes('missing>.md')))
   assert.ok(errors.some((e) => e.includes('missing-badge-target.md')))
   assert.ok(errors.some((e) => e.includes('missing-ref-badge.md')))
@@ -759,6 +815,10 @@ ${'='.repeat(7)}
   assert.ok(errors.some((e) => e.includes('missing-after-comment.md')))
   assert.ok(errors.some((e) => e.includes('missing-after-comment-fence.md')))
   assert.ok(errors.some((e) => e.includes('missing-after-list-comment.md')))
+  assert.ok(errors.some((e) => e.includes('missing-after-autolink-setext.md')))
+  assert.ok(errors.some((e) => e.includes('missing-after-ordered2-setext.md')))
+  assert.ok(errors.some((e) => e.includes('missing-after-list-div-outdent-fence.md')))
+  assert.ok(errors.some((e) => e.includes('missing-after-type7-fence.md')))
   assert.equal(
     errors.some(
       (e) =>
@@ -773,6 +833,8 @@ ${'='.repeat(7)}
         e.includes('ignored-after-quote-eq') ||
         e.includes('ignored-after-div-eq') ||
         e.includes('ignored-after-table-eq') ||
+        e.includes('ignored-after-table-adjacent') ||
+        e.includes('ignored-after-type7-setext') ||
         e.includes('ignored-inside-comment-fence'),
     ),
     false,
@@ -1081,4 +1143,73 @@ First mention [first][shared] and second mention [second][shared].
   assert.ok(sourceNote)
   const emitted = prepared.files.find((f) => f.path === sourceNote.path).bytes.toString('utf8')
   assert.match(emitted, /\[shared\]:/)
+
+  // Sol R11 A11-4: Obsidian materialization emits a closing fence for an open root fence
+  // that follows a list-indented type 6 HTML block outdent.
+  const fenceSourceBytes = Buffer.from(
+    `---
+title: Fence Source
+summary: Ends inside an open root fence after a list-indented div.
+kg:
+  id: alpha:fence-source
+  type: guide
+  status: active
+  audience: team
+  relations:
+    related:
+      - alpha:target
+---
+
+- item
+
+  <div>
+\`\`\`js
+const open = true
+`,
+    'utf8',
+  )
+  fs.writeFileSync(path.join(root, 'alpha', 'fence-source.md'), fenceSourceBytes)
+  const canonicalFence = withEligibility(buildCanonicalGraph(project), () => true)
+  assert.equal(canonicalFence.ok, true, canonicalFence.errors.join('\n'))
+  const fenceFiles = new Map([
+    ['alpha/target.md', targetBytes],
+    ['alpha/source.md', sourceBytes],
+    ['alpha/fence-source.md', fenceSourceBytes],
+  ])
+  const readFenceSource = (repoId, rel) => fenceFiles.get(`${repoId}/${rel}`)
+  const fencePrepared = prepareView({
+    snapshot: {
+      document: {
+        ...snapshot.document,
+        snapshotId: 'snap-ref-2',
+        graphPin: {
+          graphDigest: sha256Digest(Buffer.from(JSON.stringify([canonicalFence.nodes, canonicalFence.edges]))),
+          nodeCount: canonicalFence.nodes.length,
+          edgeCount: canonicalFence.edges.length,
+        },
+        repositories: [
+          {
+            repoId: 'alpha',
+            head: null,
+            dirty: false,
+            files: canonicalFence.nodes.map((n) => ({
+              path: n.path,
+              rawDigest: sha256Digest(readFenceSource('alpha', n.path)),
+              byteLength: readFenceSource('alpha', n.path).length,
+            })),
+          },
+        ],
+      },
+      graph: canonicalFence,
+      readSource: readFenceSource,
+    },
+    profile,
+    scope,
+    clock: () => '2026-01-05T10:00:00Z',
+  })
+  const fenceNote = fencePrepared.manifest.notes.find((n) => n.nodeId === 'alpha:fence-source')
+  assert.ok(fenceNote)
+  const fenceEmitted = fencePrepared.files.find((f) => f.path === fenceNote.path).bytes.toString('utf8')
+  assert.match(fenceEmitted, /const open = true\n```\n/)
+  assert.equal(unclosedFenceAtEnd(fenceEmitted), null)
 })

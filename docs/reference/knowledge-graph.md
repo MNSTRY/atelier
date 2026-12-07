@@ -284,21 +284,25 @@ or `![[]]`). Scanner bounds are measured in UTF-16 code units (inclusive: 999
 UTF-16 code units for link labels, 4,096 UTF-16 code units for destinations, and
 1,024 UTF-16 code units for inline titles); closed non-fragment links
 exceeding any bound emit `link-exceeds-scanner-limit` rather than being silently
-ignored. The scanner implements a bounded sub-quadratic flat block-level CommonMark subset covering
-inline links and embeds, reference-style links and top-level definitions at block
-boundaries (document start, front matter, fenced code, blank lines, ATX/Setext
-headings after open paragraphs, thematic breaks, HTML block types 1–5 with mutual
-fence ownership, GFM tables, and consecutive definitions) with same-line and
-next-line definition titles isolated from link scanning, wikilinks, outer links
-wrapping inline image embeds, backslash punctuation escapes, angle-bracket and
-balanced-parenthesis destinations, and inline titles. Outside the scanner subset:
-reference definitions inside containers (such as block quotes `> [r]: ...` or
-list markers `- [r]: ...`), multi-line reference labels, HTML entity decoding in
-destinations, reference-style image embeds nested inside inline link labels
-(`[![a][r]](./x.md)`), links nested inside image alt text
-(`![[in](./in.md)](./img.png)`), malformed inner link/image syntax inside an
-outer label (`[a [b](bad dest) c](./x.md)`), and inline-code spans containing
-`]` inside an outer link label. Any unrecognized flag exits 2.
+ignored. The scanner implements a bounded sub-quadratic flat block-level CommonMark/GFM subset
+covering inline links and embeds, reference-style links and top-level definitions at
+block boundaries (document start, front matter, fenced code, blank lines, ATX/Setext
+headings after open paragraphs, thematic breaks, HTML block types 1–5 end lines, and
+consecutive definitions) in one unified block pass with mutual block ownership across
+fenced code blocks and HTML block types 1–7 (whose bodies are unscanned), CommonMark
+§5.2 list-item outdent closure for indented fences/HTML blocks, CommonMark §5.3
+paragraph-interruption list rules, GFM table header/delimiter matching and block
+termination, same-line and single-line next-line definition title isolation, wikilinks,
+outer links wrapping inline image embeds, backslash punctuation escapes, angle-bracket
+and balanced-parenthesis destinations, and inline titles. Outside the scanner subset:
+reference definitions inside containers (such as block quotes `> [r]: ...` or list
+markers `- [r]: ...`), multi-line reference labels, multi-line reference-definition
+titles spanning additional physical lines, inline HTML comments within prose, HTML
+entity decoding in destinations, reference-style image embeds nested inside inline link
+labels (`[![a][r]](./x.md)`), links nested inside image alt text
+(`![[in](./in.md)](./img.png)`), malformed inner link/image syntax inside an outer
+label (`[a [b](bad dest) c](./x.md)`), and inline-code spans containing `]` inside an
+outer link label. Any unrecognized flag exits 2.
 
 ## Projection Rules
 
