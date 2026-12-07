@@ -1716,3 +1716,112 @@ para
   assert.deepEqual(scanMarkdownLinks(`> ${'- '.repeat(80000)}item\n`), [])
   assert.ok(performance.now() - t0 < 2000, 'single-line deep container nesting must stay linear')
 })
+
+test('strict links enforce container-scoped quote/Setext transitions, inner definition block classification, and arbitrary-depth balanced reference destinations (Sol R14 A14-1..A14-4)', (t) => {
+  const sample = makeSampleProject(t)
+  const deep33 = `${'('.repeat(33)}a${')'.repeat(33)}`
+  const deep32 = `${'('.repeat(32)}a${')'.repeat(32)}`
+  const body = `---
+title: Round 15 container-scoped transitions and deep reference destinations
+summary: Verifies A14-1 through A14-4 positive and negative controls.
+kg:
+  id: sample-workspace:r15-strict-edges
+  type: guide
+  status: active
+  audience: private
+---
+
+[u1][outdent-quote] [u2][cont-quote] [u3][unquoted-setext] [u4][quoted-setext]
+[u5][lazy-setext] [u6][shallow-setext] [u7][direct-setext]
+[u8][nested-inner-def] [u9][nested-inner-prose] [u10][marker-inner-def]
+[u11][quote-inner-def] [u12][quote-para-def] [u13][deep-33] [u14][deep-32]
+
+- > q
+>\t\tcode
+[outdent-quote]: ./missing-outdent-quote.md
+
+- > q
+  >\t\tcode
+[cont-quote]: ./ignored-cont-quote.md
+
+- > q
+     >\t\tcode
+  ===
+[unquoted-setext]: ./ignored-unquoted-setext.md
+
+- > q
+  > ===
+[quoted-setext]: ./missing-quoted-setext.md
+
+- > q
+  lazy
+  ===
+[lazy-setext]: ./ignored-lazy-setext.md
+
+- parent
+  - child
+  ===
+[shallow-setext]: ./ignored-shallow-setext.md
+
+- item
+  ===
+[direct-setext]: ./missing-direct-setext.md
+
+- - t
+
+      [other]: ./ignored-container-target.md
+[nested-inner-def]: ./missing-after-nested-inner-def.md
+
+- - t
+
+      ordinary prose
+[nested-inner-prose]: ./ignored-after-nested-prose.md
+
+- [other2]: ./ignored-marker-def-target.md
+[marker-inner-def]: ./missing-after-marker-inner-def.md
+
+> [other3]: ./ignored-quote-def-target.md
+[quote-inner-def]: ./missing-after-quote-inner-def.md
+
+> quote
+> [other4]: ./ignored-quote-para-def-target.md
+[quote-para-def]: ./ignored-after-quote-para-def.md
+
+[deep-33]: ./missing-${deep33}.md
+[deep-32]: ./missing-${deep32}.md
+`
+  fs.writeFileSync(path.join(sample.dir, 'content/r15-strict-edges.md'), body)
+  const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+  const expectedMissing = [
+    'missing-outdent-quote.md',
+    'missing-quoted-setext.md',
+    'missing-direct-setext.md',
+    'missing-after-nested-inner-def.md',
+    'missing-after-marker-inner-def.md',
+    'missing-after-quote-inner-def.md',
+    `missing-${deep33}.md`,
+    `missing-${deep32}.md`,
+  ]
+  const checkErrors = (label) => {
+    const errors = unresolvedLinkErrors(project)
+    assert.equal(
+      errors.length,
+      expectedMissing.length,
+      `[${label}] expected exactly ${expectedMissing.length} unresolved link errors, got ${errors.length}:\n${errors.join('\n')}`,
+    )
+    for (const name of expectedMissing) {
+      assert.ok(
+        errors.some((e) => e.includes(name)),
+        `[${label}] expected unresolved error for ${name}, got:\n${errors.join('\n')}`,
+      )
+    }
+    assert.equal(
+      errors.some((e) => e.includes('ignored-')),
+      false,
+      `[${label}] unexpected literal/suppressed diagnostic:\n${errors.join('\n')}`,
+    )
+  }
+  checkErrors('LF')
+  fs.writeFileSync(path.join(sample.dir, 'content/r15-strict-edges.md'), body.replace(/\n/g, '\r\n'))
+  checkErrors('CRLF')
+})

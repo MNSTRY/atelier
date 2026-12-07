@@ -303,8 +303,11 @@ and unangled reference definitions), and inline titles. Outside the scanner subs
 4-space indented code blocks (their link-like text remains scanned to preserve pinned
 pre-existing behavior, though root indented code still closes active GFM tables and
 enables following definitions), reference definitions inside containers (such as block
-quotes `> [r]: ...` or list markers `- [r]: ...`), fenced code and HTML blocks nested
-inside block quotes, links in surplus GFM table cells beyond the header column count,
+quotes `> [r]: ...` or list markers `- [r]: ...` — valid container definitions are
+recognized for block-boundary classification so they do not swallow following top-level
+definitions, while their own targets remain excluded from graph edges), fenced code and
+HTML blocks nested inside block quotes, GFM tables inside list items or block quotes,
+links in surplus GFM table cells beyond the header column count,
 multi-line reference labels, multi-line reference-definition titles spanning additional
 physical lines, inline HTML comments within prose, HTML entity decoding in destinations,
 reference-style image embeds nested inside inline link labels (`[![a][r]](./x.md)`),

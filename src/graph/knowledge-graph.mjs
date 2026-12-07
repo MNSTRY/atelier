@@ -1326,6 +1326,79 @@ function matchListMarkerAt(lineSlice, baseCol, relCol, pos, interruptingParagrap
 // non-paragraph block (empty quote, ATX/Setext heading, thematic break, indented code,
 // fence, or HTML block 1–7). Preserves physical tab columns through `>` markers and
 // nested list markers with zero recursion depth limit (CommonMark §2.2 / §5.1).
+// Single-line CommonMark §4.7 link-reference-definition syntax check used for
+// block-quote container classification (`> [other]: ./other.md` does not open a
+// paragraph, while `> quote\n> [other]: ./other.md` remains paragraph continuation).
+function isSingleLineRefDefAt(line, pos) {
+  if (pos >= line.length || line[pos] !== '[') return false
+  const labelStart = pos + 1
+  let closeBracket = -1
+  for (let i = labelStart; i < line.length; i += 1) {
+    const c = line[i]
+    if (c === '\\' && i + 1 < line.length) {
+      i += 1
+      continue
+    }
+    if (c === '[') return false
+    if (c === ']') {
+      closeBracket = i
+      break
+    }
+  }
+  if (closeBracket === -1 || closeBracket + 1 >= line.length || line[closeBracket + 1] !== ':') return false
+  const labelLen = closeBracket - labelStart
+  if (labelLen === 0) return false
+  if (labelLen <= MAX_LINK_LABEL_LEN) {
+    const rawLabel = line.slice(labelStart, closeBracket)
+    if (!rawLabel.trim() || rawLabel.trimStart().startsWith('^')) return false
+  } else if (line[labelStart] === '^') {
+    return false
+  }
+  let dest = closeBracket + 2
+  while (dest < line.length && (line[dest] === ' ' || line[dest] === '\t')) dest += 1
+  if (dest >= line.length) return false
+  let afterDest = dest
+  if (line[dest] === '<') {
+    let closeAngle = -1
+    for (let i = dest + 1; i < line.length; i += 1) {
+      const c = line[i]
+      if (c === '\\' && i + 1 < line.length && isAsciiPunctuation(line.charCodeAt(i + 1))) {
+        i += 1
+        continue
+      }
+      if (c === '<') return false
+      if (c === '>') {
+        closeAngle = i
+        break
+      }
+    }
+    if (closeAngle === -1 || closeAngle === dest + 1) return false
+    afterDest = closeAngle + 1
+  } else {
+    let end = dest
+    let parenDepth = 0
+    while (end < line.length) {
+      const c = line[end]
+      if (c === '\\' && end + 1 < line.length && isAsciiPunctuation(line.charCodeAt(end + 1))) {
+        end += 2
+        continue
+      }
+      const code = c.charCodeAt(0)
+      if (c === ' ' || c === '\t' || code < 0x20 || c === '<' || c === '>') break
+      if (c === '(') parenDepth += 1
+      else if (c === ')') {
+        if (parenDepth === 0) return false
+        parenDepth -= 1
+      }
+      end += 1
+    }
+    if (parenDepth !== 0 || end === dest) return false
+    if (end < line.length && line[end] !== ' ' && line[end] !== '\t') return false
+    afterDest = end
+  }
+  return hasOnlyOptionalTitleToLineEnd(line, afterDest)
+}
+
 function blockQuoteLineOpensParagraph(lineSlice, startPos, startCol, prevInQuotePara = false, isThematicBreakAt = null) {
   let pos = startPos
   let col = startCol
@@ -1389,6 +1462,9 @@ function blockQuoteLineOpensParagraph(lineSlice, startPos, startCol, prevInQuote
         ) {
           return false
         }
+      }
+      if (!curPrevInPara && ch === '[' && isSingleLineRefDefAt(lineSlice, pos)) {
+        return false
       }
       const nestedList = matchListMarkerAt(lineSlice, curCol - indent, indent, pos, curPrevInPara)
       if (nestedList) {
@@ -1548,6 +1624,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
   let prevParaLine = ''
   let inLazyContainerPara = false
   let inBlockQuotePara = false
+  let blockQuoteBaseCol = -1
   let inTable = false
   let offset = bodyStart
 
@@ -1605,6 +1682,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         prevParaLine = ''
         inLazyContainerPara = false
         inBlockQuotePara = false
+        blockQuoteBaseCol = -1
         inTable = false
       } else {
         const closeRelCol = lead.col - fence.minIndent
@@ -1621,6 +1699,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           prevParaLine = ''
           inLazyContainerPara = false
           inBlockQuotePara = false
+          blockQuoteBaseCol = -1
           inTable = false
         }
         continue
@@ -1637,6 +1716,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         prevParaLine = ''
         inLazyContainerPara = false
         inBlockQuotePara = false
+        blockQuoteBaseCol = -1
         inTable = false
       } else if (htmlBlock.kind === '6-7') {
         if (lead.blank) {
@@ -1648,6 +1728,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           prevParaLine = ''
           inLazyContainerPara = false
           inBlockQuotePara = false
+          blockQuoteBaseCol = -1
           inTable = false
         }
         continue
@@ -1660,6 +1741,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           prevParaLine = ''
           inLazyContainerPara = false
           inBlockQuotePara = false
+          blockQuoteBaseCol = -1
           inTable = false
         }
         continue
@@ -1674,6 +1756,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       prevParaLine = ''
       inLazyContainerPara = false
       inBlockQuotePara = false
+      blockQuoteBaseCol = -1
       inTable = false
       continue
     }
@@ -1709,6 +1792,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           prevParaLine = ''
           inLazyContainerPara = false
           inBlockQuotePara = false
+          blockQuoteBaseCol = -1
         } else if (canStartDef && curBaseCol === 0) {
           inParagraph = false
           prevParaLine = ''
@@ -1730,6 +1814,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         prevParaLine = ''
         inLazyContainerPara = false
         inBlockQuotePara = false
+        blockQuoteBaseCol = -1
         inTable = false
         continueLine = true
         break
@@ -1743,6 +1828,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         prevParaLine = ''
         inLazyContainerPara = false
         inBlockQuotePara = false
+        blockQuoteBaseCol = -1
         inTable = false
         continueLine = true
         break
@@ -1754,6 +1840,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         prevParaLine = ''
         inLazyContainerPara = false
         inBlockQuotePara = false
+        blockQuoteBaseCol = -1
         inTable = false
         continueLine = true
         break
@@ -1761,7 +1848,8 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       if (
         !sameLineAfterList &&
         (ch === '=' || ch === '-') &&
-        ((curBaseCol === 0 && inParagraph) || (curBaseCol > 0 && inLazyContainerPara)) &&
+        ((curBaseCol === 0 && inParagraph) ||
+          (curBaseCol > 0 && inLazyContainerPara && !inBlockQuotePara && curBaseIdx === listStack.length - 1)) &&
         isSetextUnderlineAt(lineSlice, curRelPos)
       ) {
         popListsAbove(curCol)
@@ -1770,6 +1858,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         prevParaLine = ''
         inLazyContainerPara = false
         inBlockQuotePara = false
+        blockQuoteBaseCol = -1
         inTable = false
         continueLine = true
         break
@@ -1791,6 +1880,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           prevParaLine = ''
           inLazyContainerPara = false
           inBlockQuotePara = false
+          blockQuoteBaseCol = -1
           inTable = false
           continueLine = true
           break
@@ -1808,6 +1898,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           prevParaLine = ''
           inLazyContainerPara = false
           inBlockQuotePara = false
+          blockQuoteBaseCol = -1
           inTable = false
           continueLine = true
           break
@@ -1828,16 +1919,19 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       }
 
       if (ch === '>') {
-        popListsAbove(curCol)
+        const poppedList = popListsAbove(curCol)
+        const sameQuoteContainer =
+          !sameLineAfterList && !poppedList && inBlockQuotePara && blockQuoteBaseCol === curBaseCol
         const opensPara = blockQuoteLineOpensParagraph(
           lineSlice,
           curRelPos,
           curCol,
-          !sameLineAfterList && inBlockQuotePara,
+          sameQuoteContainer,
           isThematicBreakAt,
         )
         inLazyContainerPara = opensPara
         inBlockQuotePara = opensPara
+        blockQuoteBaseCol = opensPara ? curBaseCol : -1
         canStartDef = !opensPara && curBaseCol === 0
         inParagraph = false
         prevParaLine = ''
@@ -1863,6 +1957,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         inParagraph = false
         prevParaLine = ''
         inBlockQuotePara = false
+        blockQuoteBaseCol = -1
         inTable = false
         if (listMatch.isEmpty) {
           inLazyContainerPara = false
@@ -1895,24 +1990,48 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       inParagraph = false
       prevParaLine = ''
       inBlockQuotePara = false
+      blockQuoteBaseCol = -1
       continue
     }
 
-    if (inLazyContainerPara || curBaseCol > 0) {
+    // Recognize valid link reference definitions inside list items for block
+    // classification (so they do not open a lazy paragraph swallowing a following
+    // root definition), while keeping container definitions excluded from `refDefs`.
+    const isContainerDef = curBaseCol > 0 && !inLazyContainerPara && text[p] === '['
+
+    if (inLazyContainerPara || (curBaseCol > 0 && !isContainerDef)) {
       canStartDef = false
       inParagraph = false
       prevParaLine = ''
+      if (!inLazyContainerPara && curBaseCol > 0) {
+        inBlockQuotePara = false
+        blockQuoteBaseCol = -1
+      }
       inLazyContainerPara = true
-      if (curBaseCol > 0) inBlockQuotePara = false
       continue
     }
 
-    if (!canStartDef || text[p] !== '[') {
+    if (!isContainerDef && (!canStartDef || text[p] !== '[')) {
       canStartDef = false
       inParagraph = true
       prevParaLine = lineSlice
       listStack.length = 0
       continue
+    }
+
+    const failDef = () => {
+      canStartDef = false
+      if (isContainerDef) {
+        inParagraph = false
+        prevParaLine = ''
+        inLazyContainerPara = true
+        inBlockQuotePara = false
+        blockQuoteBaseCol = -1
+      } else {
+        inParagraph = true
+        prevParaLine = lineSlice
+        listStack.length = 0
+      }
     }
 
     const defStart = p
@@ -1935,19 +2054,13 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       }
     }
     if (badLabel || closeBracket === -1 || closeBracket + 1 >= rawLineEnd || text[closeBracket + 1] !== ':') {
-      canStartDef = false
-      inParagraph = true
-      prevParaLine = lineSlice
-      listStack.length = 0
+      failDef()
       continue
     }
     const labelLen = closeBracket - labelStart
     const rawLabel = labelLen <= MAX_LINK_LABEL_LEN ? text.slice(labelStart, closeBracket) : ''
     if (labelLen <= MAX_LINK_LABEL_LEN && (!rawLabel.trim() || rawLabel.trimStart().startsWith('^'))) {
-      canStartDef = false
-      inParagraph = true
-      prevParaLine = lineSlice
-      listStack.length = 0
+      failDef()
       continue
     }
 
@@ -1966,15 +2079,17 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       const nextLineSlice = text.slice(nextOffset, nextRawEnd)
       const nextLead = measureLeadingIndent(text, nextOffset, nextRawEnd)
       const nextRelPos = nextLead.pos - nextOffset
+      const nextBaseCol = isContainerDef && nextLead.col >= curBaseCol ? curBaseCol : 0
+      const nextRelCol = nextLead.col - nextBaseCol
       const nextIsBlockOpener =
         nextLead.blank ||
-        (nextLead.col <= 3 &&
-          (matchFenceOpenerAt(nextLineSlice, nextLead.col, nextRelPos) !== null ||
+        (nextRelCol <= 3 &&
+          (matchFenceOpenerAt(nextLineSlice, nextRelCol, nextRelPos) !== null ||
             isAtxHeadingAt(nextLineSlice, nextRelPos) ||
             createLineThematicBreakChecker(nextLineSlice)(nextRelPos) ||
             isSetextUnderlineAt(nextLineSlice, nextRelPos) ||
             nextLineSlice[nextRelPos] === '>' ||
-            matchListMarkerAt(nextLineSlice, 0, nextLead.col, nextRelPos, true) !== null ||
+            matchListMarkerAt(nextLineSlice, nextBaseCol, nextRelCol, nextRelPos, true) !== null ||
             (nextLineSlice[nextRelPos] === '<' &&
               (matchHtmlBlock1To5EndPredicate(nextLineSlice, nextRelPos) !== null ||
                 matchHtmlBlockType6Or7(nextLineSlice, nextRelPos, false) > 0))))
@@ -1986,10 +2101,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       }
     }
     if (destCursor >= destLineEnd) {
-      canStartDef = false
-      inParagraph = true
-      prevParaLine = lineSlice
-      listStack.length = 0
+      failDef()
       continue
     }
 
@@ -2019,18 +2131,12 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         }
       }
       if (nestedOpen || closeAngle === -1) {
-        canStartDef = false
-        inParagraph = true
-        prevParaLine = lineSlice
-        listStack.length = 0
+        failDef()
         continue
       }
       const destLen = closeAngle - (destCursor + 1)
       if (destLen === 0) {
-        canStartDef = false
-        inParagraph = true
-        prevParaLine = lineSlice
-        listStack.length = 0
+        failDef()
         continue
       }
       if (destLen > MAX_LINK_DEST_LEN) {
@@ -2054,10 +2160,6 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         if (ch === ' ' || ch === '\t' || code < 0x20 || ch === '<' || ch === '>') break
         if (ch === '(') {
           parenDepth += 1
-          if (parenDepth > MAX_INLINE_PAREN_DEPTH) {
-            badDest = true
-            break
-          }
         } else if (ch === ')') {
           if (parenDepth === 0) {
             badDest = true
@@ -2068,17 +2170,11 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         end += 1
       }
       if (badDest || parenDepth !== 0 || end === destCursor) {
-        canStartDef = false
-        inParagraph = true
-        prevParaLine = lineSlice
-        listStack.length = 0
+        failDef()
         continue
       }
       if (end < destLineEnd && text[end] !== ' ' && text[end] !== '\t') {
-        canStartDef = false
-        inParagraph = true
-        prevParaLine = lineSlice
-        listStack.length = 0
+        failDef()
         continue
       }
       if (end - destCursor > MAX_LINK_DEST_LEN) {
@@ -2092,10 +2188,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
 
     const destLineSlice = text.slice(afterDest, destLineEnd)
     if (!hasOnlyOptionalTitleToLineEnd(destLineSlice, 0)) {
-      canStartDef = false
-      inParagraph = true
-      prevParaLine = lineSlice
-      listStack.length = 0
+      failDef()
       continue
     }
     // CommonMark §4.7: when no title appears on the destination line, a standalone
@@ -2112,6 +2205,20 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       }
     }
     offset = consumedNextOffset
+
+    if (isContainerDef) {
+      if (labelLen > MAX_LINK_LABEL_LEN && text[labelStart] === '^') {
+        failDef()
+      } else {
+        canStartDef = false
+        inParagraph = false
+        prevParaLine = ''
+        inLazyContainerPara = false
+        inBlockQuotePara = false
+        blockQuoteBaseCol = -1
+      }
+      continue
+    }
 
     if (labelLen > MAX_LINK_LABEL_LEN) {
       if (text[labelStart] === '^') {
