@@ -1037,19 +1037,31 @@ function recordLimitViolation(limitViolations, range, detail) {
 
 const ATX_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/
 const THEMATIC_BREAK_RE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/
+const SETEXT_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/
+// CommonMark §4.6 HTML block types 1–5 (can interrupt a paragraph and end on
+// their specific closing condition, allowing a reference definition on the next line).
+const HTML_BLOCK_RULES = [
+  [/^ {0,3}<(?:pre|script|style|textarea)(?:[ \t>]|$)/i, /<\/(?:pre|script|style|textarea)>/i],
+  [/^ {0,3}<!--/, /-->/],
+  [/^ {0,3}<\?/, /\?>/],
+  [/^ {0,3}<![A-Za-z]/, />/],
+  [/^ {0,3}<!\[CDATA\[/, /\]\]>/],
+]
 
 // Bounded line-by-line CommonMark link reference definition parser.
 // Enforces CommonMark's rule that link reference definitions cannot interrupt
-// an open paragraph (only starting at document start, after skipped blocks,
-// blank lines, ATX headings, thematic breaks, or immediately preceding valid
+// an open paragraph (only starting at document start, after block-level skipped
+// regions such as front matter or fenced code, blank lines, ATX/Setext headings,
+// thematic breaks, HTML block types 1–5 end lines, or immediately preceding valid
 // definitions). Rejects footnotes (`[^id]: ...`), labels > 999 UTF-16 code units,
 // destinations > 4,096 UTF-16 code units (recording bounded strict-mode diagnostics),
 // unescaped inner brackets, and prose/dialogue lines (`[Speaker]: I think...`).
-function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
+function parseRefDefinitions(text, skippedBlocks, beginsInside, limitViolations) {
   const refDefs = new Map()
   const defRanges = []
   let offset = 0
   let canStartDef = true
+  let htmlBlockEndRe = null
   while (offset < text.length) {
     const lineStart = offset
     const eol = text.indexOf('\n', lineStart)
@@ -1057,8 +1069,19 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
     const rawLineEnd = eol === -1 ? text.length : (text[eol - 1] === '\r' ? eol - 1 : eol)
     offset = nextOffset
 
-    if (beginsInside(skipped, lineStart)) {
+    if (beginsInside(skippedBlocks, lineStart)) {
+      htmlBlockEndRe = null
       canStartDef = true
+      continue
+    }
+    if (htmlBlockEndRe !== null) {
+      const lineSlice = text.slice(lineStart, rawLineEnd)
+      if (htmlBlockEndRe.test(lineSlice)) {
+        htmlBlockEndRe = null
+        canStartDef = true
+      } else {
+        canStartDef = false
+      }
       continue
     }
     let p = lineStart
@@ -1076,12 +1099,34 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
     // 4+ spaces or leading tab: indented code when not in a paragraph (leaves `canStartDef`
     // true) or indented paragraph continuation when inside one (leaves `canStartDef` false).
     if (text[p] === ' ' || text[p] === '\t') continue
-    if (text[p] === '#' || text[p] === '*' || text[p] === '-' || text[p] === '_') {
+    if (text[p] === '#' || text[p] === '*' || text[p] === '-' || text[p] === '_' || text[p] === '=') {
       const lineSlice = text.slice(lineStart, rawLineEnd)
-      if (ATX_HEADING_RE.test(lineSlice) || THEMATIC_BREAK_RE.test(lineSlice)) {
+      if (
+        ATX_HEADING_RE.test(lineSlice) ||
+        THEMATIC_BREAK_RE.test(lineSlice) ||
+        (!canStartDef && SETEXT_UNDERLINE_RE.test(lineSlice))
+      ) {
         canStartDef = true
         continue
       }
+    }
+    if (text[p] === '<') {
+      const lineSlice = text.slice(lineStart, rawLineEnd)
+      let matchedHtml = false
+      for (const [startRe, endRe] of HTML_BLOCK_RULES) {
+        if (startRe.test(lineSlice)) {
+          matchedHtml = true
+          if (endRe.test(lineSlice)) {
+            htmlBlockEndRe = null
+            canStartDef = true
+          } else {
+            htmlBlockEndRe = endRe
+            canStartDef = false
+          }
+          break
+        }
+      }
+      if (matchedHtml) continue
     }
     if (!canStartDef || text[p] !== '[') {
       canStartDef = false
@@ -1125,7 +1170,7 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
 
     // Allow a single line break between `[label]:` and its destination per CommonMark.
     // Defer advancing `offset` until the next-line destination + optional title actually parses.
-    if (destCursor === destLineEnd && nextOffset < text.length && !beginsInside(skipped, nextOffset)) {
+    if (destCursor === destLineEnd && nextOffset < text.length && !beginsInside(skippedBlocks, nextOffset)) {
       const nextEol = text.indexOf('\n', nextOffset)
       const nextRawEnd = nextEol === -1 ? text.length : (text[nextEol - 1] === '\r' ? nextEol - 1 : nextEol)
       let probe = nextOffset
@@ -1224,6 +1269,7 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
         canStartDef = false
       } else {
         canStartDef = true
+        defRanges.push([defStart, defEnd])
         recordLimitViolation(
           limitViolations,
           { start: defStart, end: defEnd },
@@ -1234,6 +1280,7 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
     }
     if (destOverLimit) {
       canStartDef = true
+      defRanges.push([defStart, defEnd])
       recordLimitViolation(
         limitViolations,
         { start: defStart, end: defEnd },
@@ -1581,8 +1628,17 @@ function scanInlineMarkdownLinks(text, skipped, beginsInside, limitViolations) {
     const { href, fragment, rawHrefLength } = decodeAndSplitDest(writtenTarget)
     if (!href) {
       suppressedInlineRanges.push([open, end])
+      if (embed) {
+        const embedStart = open - 1
+        while (inlineEmbedSpans.length > 0 && inlineEmbedSpans[inlineEmbedSpans.length - 1][0] >= embedStart) {
+          inlineEmbedSpans.pop()
+        }
+        inlineEmbedSpans.push([embedStart, end])
+        floor = savedFloor
+      } else {
+        floor = end
+      }
       cursor = end
-      floor = end
       continue
     }
     if (embed) {
@@ -1795,19 +1851,20 @@ export function unclosedFenceAtEnd(raw) {
   return open ? { char: open.char, length: open.length, indent: open.indent } : null
 }
 
-// Regions whose text is never read as a link: front matter (known or unknown
-// YAML alike), fenced code and inline code. Offsets index the text as read,
-// with no newline normalization.
-function unscannedRanges(text) {
+// Regions whose text is never read as a link: block-level regions (front matter
+// and fenced code) plus inline code spans. Offsets index the text as read, with
+// no newline normalization.
+function unscannedRegions(text) {
   const bodyStart = frontMatterEnd(text)
   const fenced = fencedBlocks(text, bodyStart)
-  const ranges = bodyStart > 0 ? [[0, bodyStart], ...fenced.ranges] : fenced.ranges
-  if (fenced.open) ranges.push([fenced.open.start, text.length])
+  const blockRanges = bodyStart > 0 ? [[0, bodyStart], ...fenced.ranges] : [...fenced.ranges]
+  if (fenced.open) blockRanges.push([fenced.open.start, text.length])
+  const ranges = [...blockRanges]
 
   // Inline code between the block ranges. Share ONE monotone backtick cursor and
   // ONE blank-line cursor across all segments so documents with many `~~~` fenced
   // blocks and no backticks scan in linear time rather than rescanning to EOF per gap.
-  const blocks = [...ranges].sort((a, b) => a[0] - b[0])
+  const blocks = [...blockRanges].sort((a, b) => a[0] - b[0])
   const runRe = /`+/g
   const blankRe = /\n[ \t]*\r?\n/g
   runRe.lastIndex = bodyStart
@@ -1840,7 +1897,10 @@ function unscannedRanges(text) {
     }
     segmentStart = Math.max(segmentStart, blockEnd)
   }
-  return ranges.sort((a, b) => a[0] - b[0])
+  return {
+    allRanges: ranges.sort((a, b) => a[0] - b[0]),
+    blockRanges: blocks,
+  }
 }
 
 // Monotone inline-code scanner across `[from, to)` using shared document-wide
@@ -1891,18 +1951,22 @@ function inlineCodeRanges(text, from, to, ranges, runRe, nextRun, findBlankAtOrA
 
 function scanMarkdownLinksDetailed(raw) {
   const text = String(raw ?? '')
-  const skipped = mergeSortedRanges(unscannedRanges(text))
+  const { allRanges, blockRanges } = unscannedRegions(text)
+  const skipped = mergeSortedRanges(allRanges)
+  const skippedBlocks = mergeSortedRanges(blockRanges)
   const found = []
   const wikiRanges = []
   const limitViolations = []
-  const { refDefs, defRanges } = parseRefDefinitions(text, skipped, rangeContains, limitViolations)
+  const { refDefs, defRanges } = parseRefDefinitions(text, skippedBlocks, rangeContains, limitViolations)
 
   // Recognize inline Markdown links (and closed over-limit / fragment-only inline links)
   // before scanning wikilinks so `[[target]]` inside a recognized Markdown title or
   // destination never suppresses the enclosing link or its strict-mode diagnostics.
+  // Exclude reference definition spans so inline markup inside definition titles is ignored.
+  const inlineSkipped = defRanges.length > 0 ? mergeSortedRanges([...allRanges, ...defRanges]) : skipped
   const { inlineLinks, nonEmbedInlineRanges, inlineEmbedSpans, suppressedInlineRanges } = scanInlineMarkdownLinks(
     text,
-    skipped,
+    inlineSkipped,
     rangeContains,
     limitViolations,
   )

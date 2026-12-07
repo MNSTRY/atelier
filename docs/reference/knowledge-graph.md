@@ -284,13 +284,18 @@ or `![[]]`). Scanner bounds are measured in UTF-16 code units (inclusive: 999
 UTF-16 code units for link labels, 4,096 UTF-16 code units for destinations, and
 1,024 UTF-16 code units for inline titles); closed non-fragment links
 exceeding any bound emit `link-exceeds-scanner-limit` rather than being silently
-ignored. The scanner implements a bounded linear-time CommonMark subset covering
+ignored. The scanner implements a bounded sub-quadratic CommonMark subset covering
 inline links and embeds, reference-style links and definitions at block
-boundaries, wikilinks, outer links wrapping inline image embeds, backslash
+boundaries (document start, front matter, fenced code, blank lines, ATX/Setext
+headings, thematic breaks, HTML block types 1–5 end lines, and consecutive
+definitions), wikilinks, outer links wrapping inline image embeds, backslash
 punctuation escapes, angle-bracket and balanced-parenthesis destinations, and
-inline titles; HTML entity decoding in destinations and nested reference-style
-image embeds inside inline link labels are outside the scanner subset. Any
-unrecognized flag exits 2.
+inline titles. Outside the scanner subset: HTML entity decoding in destinations,
+reference-style image embeds nested inside inline link labels
+(`[![a][r]](./x.md)`), links nested inside image alt text
+(`![[in](./in.md)](./img.png)`), malformed inner link/image syntax inside an
+outer label (`[a [b](bad dest) c](./x.md)`), and inline-code spans containing
+`]` inside an outer link label. Any unrecognized flag exits 2.
 
 ## Projection Rules
 

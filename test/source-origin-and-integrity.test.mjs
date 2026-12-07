@@ -606,11 +606,26 @@ test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments wh
   // Sol R8 A8-1: wikilinks inside Markdown link titles do not suppress the enclosing link
   assert.deepEqual(scanMarkdownLinks('[a](./missing.md "see [[known]]")\n').map((l) => l.href), ['./missing.md'])
 
-  // Sol R8 A8-3 & Opus A8-N2: reference definitions cannot interrupt a paragraph (including
-  // after a failed next-line definition), while offset rollback still allows block-boundary recovery
+  // Sol R8 A8-3, R9 A9-1 & Opus A8-N2 / A9-1 / A9-N1: reference definitions cannot interrupt
+  // a paragraph (including paragraphs beginning with inline code), while block boundaries
+  // (ATX headings, Setext underlines, thematic breaks, HTML block types 1–5 end lines, and
+  // fenced blocks) cleanly start eligible definition lines.
   assert.deepEqual(scanMarkdownLinks('[x][real]\n\n[incomplete]:\n[real]: ./not-a-def.md\n'), [])
   assert.deepEqual(scanMarkdownLinks('[x][real]\n\nParagraph text\n[real]: ./not-a-def.md\n'), [])
+  assert.deepEqual(scanMarkdownLinks('[x][real]\n\n`code` text\n[real]: ./not-a-def.md\n'), [])
+  assert.deepEqual(scanMarkdownLinks('[x][real]\n\n=======\n[real]: ./not-a-def.md\n'), [])
+  assert.deepEqual(scanMarkdownLinks('[x][real]\n\n<div>hi</div>\n[real]: ./not-a-def.md\n'), [])
   assert.deepEqual(scanMarkdownLinks('[x][real]\n\n[incomplete]:\n# Heading\n[real]: ./after-heading.md\n').map((l) => l.href), ['./after-heading.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\nHeading\n=======\n[r]: ./after-setext-eq.md\n').map((l) => l.href), ['./after-setext-eq.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\nHeading\n--\n[r]: ./after-setext-dash.md\n').map((l) => l.href), ['./after-setext-dash.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n<!-- links -->\n[r]: ./after-html-comment.md\n').map((l) => l.href), ['./after-html-comment.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n<!-- prettier-ignore-start -->\n[r]: ./after-prettier-comment.md\n').map((l) => l.href), ['./after-prettier-comment.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n<script>const a = 1</script>\n[r]: ./after-script-block.md\n').map((l) => l.href), ['./after-script-block.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n<!--\n[inside]: ./ignored.md\n-->\n[r]: ./after-multiline-comment.md\n').map((l) => l.href), ['./after-multiline-comment.md'])
+  // Sol R9 A9-2: outer link wrapping fragment-only image embed still emits outer link
+  assert.deepEqual(scanMarkdownLinks('[![i](#sec)](./after-frag-img.md)\n').map((l) => l.href), ['./after-frag-img.md'])
+  // Sol R9 A9-N1: inline links inside reference-definition titles are ignored
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n[r]: ./real.md "see [in-title](./ignored-in-def-title.md)"\n').map((l) => l.href), ['./real.md'])
 })
 
 test('strict links enforce angle-escaped destinations, unescaped reference destinations, and outer links wrapping images (Sol R7 A7-2/A7-3)', (t) => {
@@ -652,28 +667,45 @@ kg:
 - [\\![escaped-bang](./release(1).md)](./ignored-literal-1.md)
 - \\[![escaped-open](./logo.png)](./ignored-literal-2.md)
 - [a][mid-para-ref]
+- [b][after-setext]
+- [c][after-comment]
+- [d][after-inline-code]
 
-[rel]: ./release\\(1\\).md
+[rel]: ./release\\(1\\).md "title with [ignored](./ignored-def-title.md)"
 [rel-hash]: ./release\\(1\\).md\\#section
 [missing-ref]: ./missing-ref-badge.md
 
 [incomplete]:
 [mid-para-ref]: ./ignored-mid-para.md
+
+\`code\` paragraph
+[after-inline-code]: ./ignored-after-code.md
+
+Setext Heading
+${'='.repeat(7)}
+[after-setext]: ./missing-after-setext.md
+
+<!-- links -->
+[after-comment]: ./missing-after-comment.md
 `,
   )
   const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
   const errors = unresolvedLinkErrors(project)
-  assert.equal(errors.length, 3, `expected exactly 3 unresolved link errors, got:\n${errors.join('\n')}`)
+  assert.equal(errors.length, 5, `expected exactly 5 unresolved link errors, got:\n${errors.join('\n')}`)
   assert.ok(errors.some((e) => e.includes('missing>.md')))
   assert.ok(errors.some((e) => e.includes('missing-badge-target.md')))
   assert.ok(errors.some((e) => e.includes('missing-ref-badge.md')))
+  assert.ok(errors.some((e) => e.includes('missing-after-setext.md')))
+  assert.ok(errors.some((e) => e.includes('missing-after-comment.md')))
   assert.equal(
     errors.some(
       (e) =>
         e.includes('release(1).md') ||
         e.includes('logo.png') ||
         e.includes('ignored-literal') ||
-        e.includes('ignored-mid-para'),
+        e.includes('ignored-mid-para') ||
+        e.includes('ignored-after-code') ||
+        e.includes('ignored-def-title'),
     ),
     false,
   )
