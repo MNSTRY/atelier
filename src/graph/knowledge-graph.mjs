@@ -1038,15 +1038,34 @@ function recordLimitViolation(limitViolations, range, detail) {
 const ATX_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/
 const THEMATIC_BREAK_RE = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/
 const SETEXT_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/
+const TYPE1_HTML_OPEN_TAGS = ['pre', 'script', 'style', 'textarea']
+const TYPE1_HTML_CLOSE_TAGS = ['</pre>', '</script>', '</style>', '</textarea>']
+
 // CommonMark §4.6 HTML block types 1–5 (can interrupt a paragraph and end on
 // their specific closing condition, allowing a reference definition on the next line).
-const HTML_BLOCK_RULES = [
-  [/^ {0,3}<(?:pre|script|style|textarea)(?:[ \t>]|$)/i, /<\/(?:pre|script|style|textarea)>/i],
-  [/^ {0,3}<!--/, /-->/],
-  [/^ {0,3}<\?/, /\?>/],
-  [/^ {0,3}<![A-Za-z]/, />/],
-  [/^ {0,3}<!\[CDATA\[/, /\]\]>/],
-]
+// Uses plain prefix/substring predicates rather than HTML tag regexes.
+function matchHtmlBlock1To5EndPredicate(lineSlice, indent) {
+  const rest = lineSlice.slice(indent)
+  if (rest.startsWith('<!--')) return (line) => line.includes('-->')
+  if (rest.startsWith('<?')) return (line) => line.includes('?>')
+  if (rest.startsWith('<![CDATA[')) return (line) => line.includes(']]>')
+  if (rest.length >= 3 && rest[0] === '<' && rest[1] === '!' && /[A-Za-z]/.test(rest[2])) {
+    return (line) => line.includes('>')
+  }
+  const lower = rest.toLowerCase()
+  for (const tag of TYPE1_HTML_OPEN_TAGS) {
+    if (lower.startsWith(`<${tag}`)) {
+      const next = lower[tag.length + 1]
+      if (next === undefined || next === ' ' || next === '\t' || next === '>') {
+        return (line) => {
+          const l = line.toLowerCase()
+          return TYPE1_HTML_CLOSE_TAGS.some((closeTag) => l.includes(closeTag))
+        }
+      }
+    }
+  }
+  return null
+}
 
 // Bounded line-by-line CommonMark link reference definition parser.
 // Enforces CommonMark's rule that link reference definitions cannot interrupt
@@ -1061,7 +1080,7 @@ function parseRefDefinitions(text, skippedBlocks, beginsInside, limitViolations)
   const defRanges = []
   let offset = 0
   let canStartDef = true
-  let htmlBlockEndRe = null
+  let htmlBlockEndCheck = null
   while (offset < text.length) {
     const lineStart = offset
     const eol = text.indexOf('\n', lineStart)
@@ -1070,14 +1089,14 @@ function parseRefDefinitions(text, skippedBlocks, beginsInside, limitViolations)
     offset = nextOffset
 
     if (beginsInside(skippedBlocks, lineStart)) {
-      htmlBlockEndRe = null
+      htmlBlockEndCheck = null
       canStartDef = true
       continue
     }
-    if (htmlBlockEndRe !== null) {
+    if (htmlBlockEndCheck !== null) {
       const lineSlice = text.slice(lineStart, rawLineEnd)
-      if (htmlBlockEndRe.test(lineSlice)) {
-        htmlBlockEndRe = null
+      if (htmlBlockEndCheck(lineSlice)) {
+        htmlBlockEndCheck = null
         canStartDef = true
       } else {
         canStartDef = false
@@ -1112,21 +1131,17 @@ function parseRefDefinitions(text, skippedBlocks, beginsInside, limitViolations)
     }
     if (text[p] === '<') {
       const lineSlice = text.slice(lineStart, rawLineEnd)
-      let matchedHtml = false
-      for (const [startRe, endRe] of HTML_BLOCK_RULES) {
-        if (startRe.test(lineSlice)) {
-          matchedHtml = true
-          if (endRe.test(lineSlice)) {
-            htmlBlockEndRe = null
-            canStartDef = true
-          } else {
-            htmlBlockEndRe = endRe
-            canStartDef = false
-          }
-          break
+      const endCheck = matchHtmlBlock1To5EndPredicate(lineSlice, indent)
+      if (endCheck) {
+        if (endCheck(lineSlice)) {
+          htmlBlockEndCheck = null
+          canStartDef = true
+        } else {
+          htmlBlockEndCheck = endCheck
+          canStartDef = false
         }
+        continue
       }
-      if (matchedHtml) continue
     }
     if (!canStartDef || text[p] !== '[') {
       canStartDef = false
