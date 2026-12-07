@@ -3,6 +3,7 @@
 // fixture; nothing here reimplements a graph or plan rule. The expected
 // before/after states come from the shipped expected-summary fixture.
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -452,4 +453,27 @@ test('installed workshop revision preserves containment under a linked ancestor'
   assert.equal(result.baselinePlanPreserved, true)
   assert.equal(result.fullKnowledgeHealthJourneyQualified, false)
   assert.equal(result.humanAcceptance, false)
+})
+
+test('ruleIdentity file pins match installed bytes and, when present in Git, exact tree-to-blob membership', () => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+  for (const pin of ruleIdentity.files) {
+    const filePath = path.join(repoRoot, pin.path)
+    const bytes = fs.readFileSync(filePath)
+    assert.equal(bytes.length, pin.bytes, `byte length mismatch for ${pin.path}`)
+    assert.equal(assessmentDigest(bytes), pin.sha256, `sha256 mismatch for ${pin.path}`)
+  }
+  const hasTree = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.tree}^{tree}`], { stdio: 'ignore' })
+  if (hasTree.status === 0) {
+    const hasCommit = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.commit}^{commit}`], { stdio: 'ignore' })
+    if (hasCommit.status === 0) {
+      const commitTree = execFileSync('git', ['-C', repoRoot, 'rev-parse', `${ruleIdentity.commit}^{tree}`], { encoding: 'utf8' }).trim()
+      assert.equal(commitTree, ruleIdentity.tree, 'ruleIdentity.commit must resolve to ruleIdentity.tree')
+    }
+    for (const pin of ruleIdentity.files) {
+      const entry = execFileSync('git', ['-C', repoRoot, 'ls-tree', ruleIdentity.tree, pin.path], { encoding: 'utf8' }).trim()
+      const treeBlob = entry.split(/\s+/)[2]
+      assert.equal(treeBlob, pin.blob, `tree ${ruleIdentity.tree} must contain pinned blob for ${pin.path}`)
+    }
+  }
 })
