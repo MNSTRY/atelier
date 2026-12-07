@@ -790,7 +790,12 @@ test('unclosedFenceAtEnd reports the open fence exactly when the scanner stops r
   const cases = [
     ['text\n```js\ncode\n', { char: '`', length: 3, indent: 0 }],
     ['text\n~~~~\ncode', { char: '~', length: 4, indent: 0 }],
-    ['- item\n\n   `````\n```\nstill code\n', { char: '`', length: 5, indent: 3 }],
+    ['   `````\n```\nstill code\n', { char: '`', length: 5, indent: 3 }],
+    // CommonMark §5.2: an unindented fence after a list-indented fence closes the list fence and opens a root fence.
+    ['- item\n\n   `````\n```\nstill code\n', { char: '`', length: 3, indent: 0 }],
+    ['- item\n  ```\n  code\n```\n\nafter\n', { char: '`', length: 3, indent: 0 }],
+    // CommonMark §5.2: outdenting a list-indented fence closes it cleanly before EOF.
+    ['- item\n  ```\n  code\noutside\n', null],
     ['a\r\n```\r\ncode\r\n', { char: '`', length: 3, indent: 0 }],
     // A shorter or different closing run does not close; a longer one does.
     ['````\n```\n~~~~\n', { char: '`', length: 4, indent: 0 }],
@@ -812,6 +817,12 @@ test('unclosedFenceAtEnd reports the open fence exactly when the scanner stops r
     assert.equal(appended, read(text) === null, JSON.stringify(text))
   }
   for (const [text, expected] of cases) assertAgreesWithScanner(text, expected)
+  // An unclosed fence still open inside a list item at EOF reports its indent so
+  // materialization can close it inside the list, while column-0 outdent closes it.
+  const openListFence = '- item\n  ```\n  code\n'
+  assert.deepEqual(unclosedFenceAtEnd(openListFence), { char: '`', length: 3, indent: 2 })
+  assert.equal(scanMarkdownLinks(`${openListFence}  [[Probe target]]\n`).some((item) => item.href === 'Probe target'), false)
+  assert.equal(scanMarkdownLinks(`${openListFence}${probe}`).some((item) => item.href === 'Probe target'), true)
   // Mutation controls: a reader that scans front matter, and one that lets any run close a fence.
   const scansFrontMatter = (text) => unclosedFenceAtEnd(text.replace(/^---\n/, 'x\n'))
   assert.throws(() => { for (const [text, expected] of cases) assertAgreesWithScanner(text, expected, scansFrontMatter) }, assert.AssertionError)

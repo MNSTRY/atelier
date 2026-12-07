@@ -296,13 +296,16 @@ termination, same-line and single-line next-line definition title isolation, wik
 outer links wrapping inline image embeds, backslash punctuation escapes, angle-bracket
 and balanced-parenthesis destinations, and inline titles. Outside the scanner subset:
 reference definitions inside containers (such as block quotes `> [r]: ...` or list
-markers `- [r]: ...`), multi-line reference labels, multi-line reference-definition
-titles spanning additional physical lines, inline HTML comments within prose, HTML
-entity decoding in destinations, reference-style image embeds nested inside inline link
-labels (`[![a][r]](./x.md)`), links nested inside image alt text
-(`![[in](./in.md)](./img.png)`), malformed inner link/image syntax inside an outer
-label (`[a [b](bad dest) c](./x.md)`), and inline-code spans containing `]` inside an
-outer link label. Any unrecognized flag exits 2.
+markers `- [r]: ...`), HTML blocks on a list-marker line or nested inside block
+quotes, links in surplus GFM table cells beyond the header column count, multi-line
+reference labels, multi-line reference-definition titles spanning additional physical
+lines, inline HTML comments within prose, HTML entity decoding in destinations,
+reference-style image embeds nested inside inline link labels (`[![a][r]](./x.md)`),
+links nested inside image alt text (`![[in](./in.md)](./img.png)`), malformed inner
+link/image syntax inside an outer label (`[a [b](bad dest) c](./x.md)`), and
+inline-code spans containing `]` inside an outer link label. Note that Obsidian
+materialization closes unclosed root fences at EOF, not unclosed HTML comments or
+raw HTML blocks. Any unrecognized flag exits 2.
 
 ## Projection Rules
 

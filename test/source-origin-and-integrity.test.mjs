@@ -1212,4 +1212,299 @@ const open = true
   const fenceEmitted = fencePrepared.files.find((f) => f.path === fenceNote.path).bytes.toString('utf8')
   assert.match(fenceEmitted, /const open = true\n```\n/)
   assert.equal(unclosedFenceAtEnd(fenceEmitted), null)
+
+  // Sol R12 A12-3 / Opus R12 A12-1: Obsidian materialization on list-indented fences:
+  // (a) outdent after a list-indented fence closes it cleanly with NO bogus generated closer,
+  // so generated Relations stay outside code blocks;
+  // (b) an unindented closer after a list-indented fence opens a root fence that prepareView closes.
+  const listOutdentBytes = Buffer.from(
+    `---
+title: List Fence Outdent
+summary: Closes list-indented fence on column-0 outdent before Relations.
+kg:
+  id: alpha:list-fence-outdent
+  type: guide
+  status: active
+  audience: team
+  relations:
+    related:
+      - alpha:target
+---
+
+- item
+  \`\`\`
+  code
+outside
+`,
+    'utf8',
+  )
+  const listUnindentedCloserBytes = Buffer.from(
+    `---
+title: List Fence Unindented Closer
+summary: Unindented closer ends list fence and opens a root fence closed by prepareView.
+kg:
+  id: alpha:list-fence-root-open
+  type: guide
+  status: active
+  audience: team
+  relations:
+    related:
+      - alpha:target
+---
+
+- item
+  \`\`\`
+  code
+\`\`\`
+
+still code
+`,
+    'utf8',
+  )
+  fs.writeFileSync(path.join(root, 'alpha', 'list-fence-outdent.md'), listOutdentBytes)
+  fs.writeFileSync(path.join(root, 'alpha', 'list-fence-root-open.md'), listUnindentedCloserBytes)
+  const canonicalListFence = withEligibility(buildCanonicalGraph(project), () => true)
+  assert.equal(canonicalListFence.ok, true, canonicalListFence.errors.join('\n'))
+  const listFenceFiles = new Map([
+    ['alpha/target.md', targetBytes],
+    ['alpha/source.md', sourceBytes],
+    ['alpha/fence-source.md', fenceSourceBytes],
+    ['alpha/list-fence-outdent.md', listOutdentBytes],
+    ['alpha/list-fence-root-open.md', listUnindentedCloserBytes],
+  ])
+  const readListFenceSource = (repoId, rel) => listFenceFiles.get(`${repoId}/${rel}`)
+  const listFencePrepared = prepareView({
+    snapshot: {
+      document: {
+        ...snapshot.document,
+        snapshotId: 'snap-ref-3',
+        graphPin: {
+          graphDigest: sha256Digest(Buffer.from(JSON.stringify([canonicalListFence.nodes, canonicalListFence.edges]))),
+          nodeCount: canonicalListFence.nodes.length,
+          edgeCount: canonicalListFence.edges.length,
+        },
+        repositories: [
+          {
+            repoId: 'alpha',
+            head: null,
+            dirty: false,
+            files: canonicalListFence.nodes.map((n) => ({
+              path: n.path,
+              rawDigest: sha256Digest(readListFenceSource('alpha', n.path)),
+              byteLength: readListFenceSource('alpha', n.path).length,
+            })),
+          },
+        ],
+      },
+      graph: canonicalListFence,
+      readSource: readListFenceSource,
+    },
+    profile,
+    scope,
+    clock: () => '2026-01-05T10:00:00Z',
+  })
+  const outdentNote = listFencePrepared.manifest.notes.find((n) => n.nodeId === 'alpha:list-fence-outdent')
+  assert.ok(outdentNote)
+  const outdentEmitted = listFencePrepared.files.find((f) => f.path === outdentNote.path).bytes.toString('utf8')
+  assert.doesNotMatch(outdentEmitted, /outside\n\s*```/)
+  assert.equal(unclosedFenceAtEnd(outdentEmitted), null)
+  assert.ok(
+    scanMarkdownLinks(outdentEmitted).some((link) => link.syntax === 'wikilink' && /target/i.test(link.href)),
+    `generated Relations link must remain outside any code fence:\n${outdentEmitted}`,
+  )
+  const rootOpenNote = listFencePrepared.manifest.notes.find((n) => n.nodeId === 'alpha:list-fence-root-open')
+  assert.ok(rootOpenNote)
+  const rootOpenEmitted = listFencePrepared.files.find((f) => f.path === rootOpenNote.path).bytes.toString('utf8')
+  assert.match(rootOpenEmitted, /still code\n```\n/)
+  assert.equal(unclosedFenceAtEnd(rootOpenEmitted), null)
+  assert.ok(
+    scanMarkdownLinks(rootOpenEmitted).some((link) => link.syntax === 'wikilink' && /target/i.test(link.href)),
+    `generated Relations link must remain outside closed root fence:\n${rootOpenEmitted}`,
+  )
+})
+
+test('strict links match CommonMark/GFM on leading-zero ordered markers, table escapes/single-column/interruption, list-relative col-4+ blocks & fence outdent, and type-7 closing tags & non-paragraph containers (Sol R12 A12-1..A12-4, Opus R12 A12-1/A12-N1)', (t) => {
+  const sample = makeSampleProject(t)
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/r13-strict-edges.md'),
+    `---
+title: Round 13 CommonMark/GFM edge cases
+summary: Verifies A12-1 through A12-4 strict-link target parity.
+kg:
+  id: sample-workspace:r13-strict-edges
+  type: guide
+  status: active
+  audience: private
+---
+
+[u-01][after-01] [u-001][after-001] [u-bs-pipe][after-bs-pipe] [u-1col][after-1col]
+[u-table-t7][after-table-type7] [u-table-list][after-table-list] [u-table-ol2][after-table-ol2]
+[u-lf][after-list-fence] [u-c4div][after-col4-div] [u-c4f][after-col4-fence]
+[u-cpre][after-close-pre] [u-cta][after-close-textarea] [u-empty-list-f][after-empty-list-blank-fence]
+[u-notdef][notdef]
+
+para before leading-zero dot
+01. item
+===
+[after-01]: ./ignored-after-01.md
+
+para before leading-zero paren
+001) item
+===
+[after-001]: ./ignored-after-001.md
+
+a \\\\| b | c
+|---|---|
+===
+[after-bs-pipe]: ./ignored-after-bs-pipe.md
+
+Header
+---:
+===
+[after-1col]: ./ignored-after-1col.md
+
+| h |
+|---|
+<custom-tag>
+[bad](./ignored-in-table-type7.md)
+\`\`\`
+
+[after-table-type7]: ./missing-after-table-type7.md
+
+| h |
+|---|
+-
+[after-table-list]: ./missing-after-table-list.md
+
+| h |
+|---|
+2.
+[after-table-ol2]: ./missing-after-table-ol2.md
+
+- item
+  \`\`\`
+  code
+[after-list-fence]: ./missing-after-list-fence.md
+
+- item
+  \`\`\`
+  code
+after [real](./missing-after-list-fence-outdent.md)
+\`\`\`
+[bad](./ignored-in-root-fence-after-outdent.md)
+\`\`\`
+
+42. item
+    <div>
+    [bad](./ignored-in-col4-div.md)
+[after-col4-div]: ./missing-after-col4-div.md
+
+42. item
+    ~~~
+    [bad](./ignored-in-col4-fence.md)
+    ~~~
+[after-col4-fence]: ./missing-after-col4-fence.md
+
+</pre>
+[bad](./ignored-in-close-pre.md)
+\`\`\`
+
+[after-close-pre]: ./missing-after-close-pre.md
+
+</textarea>
+[bad](./ignored-in-close-textarea.md)
+\`\`\`
+
+[after-close-textarea]: ./missing-after-close-textarea.md
+
+> # heading
+<custom-tag>
+[bad](./ignored-after-quote-heading-type7.md)
+
+>
+<custom-tag>
+[bad](./ignored-after-empty-quote-type7.md)
+
+> quote
+> ===
+<custom-tag>
+[bad](./ignored-after-quote-setext-type7.md)
+
+-
+<custom-tag>
+[bad](./ignored-after-empty-list-type7.md)
+
+> quote
+<custom-tag>
+[ok-lazy-quote](./missing-in-lazy-quote.md)
+
+- item
+
+  para
+<custom-tag>
+[ok-lazy-list](./missing-in-lazy-list-para.md)
+
+[notdef]:
+- "title"
+
+-
+
+  \`\`\`
+  code
+[after-empty-list-blank-fence]: ./ignored-in-root-fence-after-empty-list.md
+`,
+  )
+  // Also test the unindented-closer case in a separate file because its unclosed root fence runs to EOF.
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/r13-unindented-closer.md'),
+    `---
+title: Unindented closer opens root fence
+summary: Verifies Opus A12-1 row 3.
+kg:
+  id: sample-workspace:r13-unindented-closer
+  type: guide
+  status: active
+  audience: private
+---
+
+- item
+  \`\`\`
+  code
+\`\`\`
+
+after [a](./ignored-after-unindented-closer.md)
+`,
+  )
+
+  const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+  const errors = unresolvedLinkErrors(project)
+  const expectedMissing = [
+    'missing-after-table-type7.md',
+    'missing-after-table-list.md',
+    'missing-after-table-ol2.md',
+    'missing-after-list-fence.md',
+    'missing-after-list-fence-outdent.md',
+    'missing-after-col4-div.md',
+    'missing-after-col4-fence.md',
+    'missing-after-close-pre.md',
+    'missing-after-close-textarea.md',
+    'missing-in-lazy-quote.md',
+    'missing-in-lazy-list-para.md',
+  ]
+  assert.equal(
+    errors.length,
+    expectedMissing.length,
+    `expected exactly ${expectedMissing.length} unresolved link errors, got ${errors.length}:\n${errors.join('\n')}`,
+  )
+  for (const name of expectedMissing) {
+    assert.ok(
+      errors.some((e) => e.includes(name)),
+      `expected unresolved error for ${name}, got:\n${errors.join('\n')}`,
+    )
+  }
+  assert.equal(
+    errors.some((e) => e.includes('ignored-') || e.includes('"-')),
+    false,
+    `unexpected literal/suppressed diagnostic:\n${errors.join('\n')}`,
+  )
 })
