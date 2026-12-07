@@ -6,8 +6,8 @@
 // exact file bytes, SHA-256 digests, and computed Git blob OIDs unconditionally.
 export const ruleIdentity = Object.freeze({
   "profile": "source-qualified-required-direction/r1",
-  "commit": "05457c6fa75daf7a619b1f3769826657d6ce6bf6",
-  "tree": "2ad612af414268e30359de35041d941a0b14ee94",
+  "commit": "c4348d0709229aba0ef6666380edd29aeeaaecc2",
+  "tree": "4aa5dce224bc393e81eb2be41ebb0285473218c2",
   "files": [
     {
       "path": "src/knowledge/plan.mjs",
@@ -29,9 +29,9 @@ export const ruleIdentity = Object.freeze({
     },
     {
       "path": "src/graph/knowledge-graph.mjs",
-      "bytes": 98167,
-      "sha256": "db35b47e17611fa7d2195461bf2a67604369321da171c875262ab66fd8f747cf",
-      "blob": "1dd21e5236bf82f70a752ee77da8455b23aa086e"
+      "bytes": 103237,
+      "sha256": "c24afd09710c2851ad47eeebf1064d5df27196e45b40ec8a8a4baddf19d05f20",
+      "blob": "9e81a39c79a1a760f35efa4b312d64d43b9fe6ff"
     },
     {
       "path": "templates/knowledge-workspace/knowledge-plan.schema.json",
