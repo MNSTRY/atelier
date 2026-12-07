@@ -322,10 +322,15 @@ destinations, multi-line titles, empty `<>` destinations per CommonMark Example
 reservation before destination-limit filtering, and stopping stripping on
 overlong >999-unit root labels so visible inline links remain scannable).
 Phase 2 runs a single left-to-right pass over each logical inline block (mapping
-U+0000 NUL to U+FFFD per CommonMark §2.3 while preserving exact UTF-16 source
-offsets, with wikilink `targetRange` anchored to the trimmed target text so
-surrounding whitespace, line breaks, and container prefixes such as `> ` / `- > `
-stay outside rewritten target spans) using a real CommonMark §6.3 bracket stack
+U+0000 NUL to U+FFFD per CommonMark §2.3 via shared `normalizeMarkdownNul` while
+preserving exact UTF-16 source offsets, with wikilink `targetRange` anchored to
+the JS `.trim()`-trimmed target text via shared `normalizeWikilinkTarget` so
+leading/trailing Unicode whitespace, surrounding line breaks, and container
+prefixes such as `> ` / `- > ` stay outside rewritten target spans; wikilink
+targets with literal interior line breaks inside multi-line filenames still
+resolve in the graph when enrolled, while contiguous-byte Obsidian
+materialization rewrites treat interior line-break splits as outside rewrite
+support) using a real CommonMark §6.3 bracket stack
 with strictly O(1)-amortized outer-link deactivation across both link and image
 frames and §6.4 image alt-text flattening (so outer links wrapping inline or
 reference-style images emit both, while links/images/wikilinks nested inside a

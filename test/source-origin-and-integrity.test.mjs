@@ -2877,7 +2877,7 @@ kg:
   assert.ok(performance.now() - t0 < 2000, 'inline HTML delimiter searches and wikilink scans must remain linear')
 })
 
-test('strict links and Obsidian materialization enforce O(1) image-frame deactivation, isolated monotone wikilink lookahead, trimmed container-safe wikilink ranges, §6.6 declarations, §2.3 NUL handling across graph and materializer, lazy type-7 checkboxes, full-label wiki/ref precedence, and escaped targets (Sol R20 1..8, Opus R20-1, Sol R21 1..5, Opus R21-1..4)', (t) => {
+test('strict links and Obsidian materialization enforce O(1) image-frame deactivation, isolated monotone wikilink lookahead, JS-trimmed Unicode-whitespace and container-safe wikilink ranges, §6.6 declarations, shared §2.3 NUL handling, lazy type-7 checkboxes, full-label wiki/ref precedence, and escaped targets (Sol R20 1..8, Opus R20-1, Sol R21 1..5, Opus R21-1..4, Sol R22 1..4, Opus R22-1..3)', (t) => {
   const sample = makeSampleProject(t)
   const runStrictFail = () => {
     try {
@@ -2936,13 +2936,13 @@ Text <!D\`> [z1](./r21-after-decl-tick.md) \`
 
 Text <!1[z2](./r21-not-a-decl.md)>
 
-[[w1 <!D> [z3](./r22-spec-short-decl.md) <b title="]]">]]
+[[w1 <!D> <b title="]]> [z](./ignored-spec-short-attr.md)">]]
 
-[[w2 <!D x> [z4](./r22-spec-spaced-decl.md) <b title="]]">]]
+[[w2 <!D x> <b title="]]> [z](./ignored-spec-spaced-attr.md)">]]
 
-[[w3 <!D> <b title="[z](./ignored-spec-short-attr.md) ]]">]]
+[[w3 <!D> <b title="]]> \`">]] [z3](./r22-spec-short-decl.md) \`
 
-[[w4 <!D x> <b title="[z](./ignored-spec-spaced-attr.md) ]]">]]
+[[w4 <!D x> <b title="]]> \`">]] [z4](./r22-spec-spaced-decl.md) \`
 
 [nul1](./r21-nul\u0000inline.md)
 
@@ -3023,9 +3023,9 @@ Text <!1[z2](./r21-not-a-decl.md)>
     assert.deepEqual(scanMarkdownLinks(`[x]: ./x.md${eol}${eol}- [x]${eol}foo${eol}`), [], `[${eolName}] - [x]\\nfoo stays checkbox`)
   }
 
-  // Sol R20 #3/#8, Sol R21 #2/#5, and Opus R21-1: verify root, blockquote, list-blockquote, NUL wikilinks, and escaped Markdown targets through Obsidian materialization across LF, CRLF, and CR
+  // Sol R20 #3/#8, Sol R21 #2/#5, Opus R21-1, and Sol R22 #1 / Opus R22-1: verify root, blockquote, list-blockquote, NUL, Unicode-whitespace wikilinks, and escaped Markdown targets through strict validation and Obsidian materialization across LF, CRLF, and CR
   for (const [eolName, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r']]) {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `atelier-r22-mat-${eolName}-`)))
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `atelier-r23-mat-${eolName}-`)))
     t.after(() => fs.rmSync(root, { recursive: true, force: true }))
     const repoRoot = path.join(root, 'alpha')
     fs.mkdirSync(repoRoot, { recursive: true })
@@ -3034,7 +3034,7 @@ Text <!1[z2](./r21-not-a-decl.md)>
       path.join(root, 'atelier.project.json'),
       JSON.stringify({
         schema: 'mnstry.atelier-project-config@v1',
-        name: `r22-mat-${eolName}`,
+        name: `r23-mat-${eolName}`,
         roots: { workspace: '.', repoOps: '.' },
         graph: { repoAccessPath: 'repo-access.v1.json', outputPath: 'atelier-output/knowledge.graph.json' },
         projection: { outputRoot: 'atelier-output', readinessPath: 'atelier-output/atelier-readiness.json' },
@@ -3057,7 +3057,9 @@ Text <!1[z2](./r21-not-a-decl.md)>
       `Root [[target${eol}|root alias]] and [escaped](./target\\.md) and [angled](<./target\\.md>) and [[tar\u0000get|nul alias]].${eol}${eol}` +
       `> Quote [[target${eol}> |quote alias]] here.${eol}${eol}` +
       `- > ListQuote [[target${eol}  > |list-quote alias]] here.${eol}${eol}` +
-      `> Spaced [[target ${eol}> |spaced alias]] here.${eol}`
+      `> Spaced [[target ${eol}> |spaced alias]] here.${eol}${eol}` +
+      `Unicode [[\u00A0target\u00A0|nbsp alias]] and [[target\f|ff alias]] and [[\u000btarget]] and [[target\u3000]] and [[\uFEFFtarget]].${eol}${eol}` +
+      `> NbspQuote [[\u00A0target\u00A0${eol}> |nbsp-quote alias]] here.${eol}`
     const targetBytes = Buffer.from(targetText, 'utf8')
     const nulTargetBytes = Buffer.from(nulTargetText, 'utf8')
     const sourceBytes = Buffer.from(sourceText, 'utf8')
@@ -3065,18 +3067,28 @@ Text <!1[z2](./r21-not-a-decl.md)>
     fs.writeFileSync(path.join(repoRoot, 'tar\uFFFDget.md'), nulTargetBytes)
     fs.writeFileSync(path.join(repoRoot, 'source.md'), sourceBytes)
 
-    // Wikilink targetRange stays trimmed to the exact target text (no surrounding space or line break)
+    // Wikilink targetRange stays trimmed to the exact target text (no surrounding ASCII/Unicode space or line break)
     const wikiLinks = scanMarkdownLinks(sourceText).filter((l) => l.syntax === 'wikilink')
-    assert.equal(wikiLinks.length, 5)
+    assert.equal(wikiLinks.length, 11)
     assert.equal(sourceText.slice(wikiLinks[0].targetRange.start, wikiLinks[0].targetRange.end), 'target')
     assert.equal(sourceText.slice(wikiLinks[1].targetRange.start, wikiLinks[1].targetRange.end), 'tar\u0000get')
-    assert.equal(sourceText.slice(wikiLinks[2].targetRange.start, wikiLinks[2].targetRange.end), 'target')
-    assert.equal(sourceText.slice(wikiLinks[3].targetRange.start, wikiLinks[3].targetRange.end), 'target')
-    assert.equal(sourceText.slice(wikiLinks[4].targetRange.start, wikiLinks[4].targetRange.end), 'target')
+    for (let idx = 2; idx < wikiLinks.length; idx += 1) {
+      assert.equal(
+        sourceText.slice(wikiLinks[idx].targetRange.start, wikiLinks[idx].targetRange.end),
+        'target',
+        `[${eolName}] wikilink[${idx}] targetRange should be exact 'target'`,
+      )
+    }
 
     const project = resolveProjectConfig({ argv: [`--project=${path.join(root, 'atelier.project.json')}`], cwd: root })
     const canonical = withEligibility(buildCanonicalGraph(project), () => true)
     assert.equal(canonical.ok, true, `[${eolName}] graph build errors: ${canonical.errors.join('\n')}`)
+    // Strict link validation must succeed (exit 0) for all Unicode whitespace, NUL, blockquote, and escaped links
+    execFileSync(process.execPath, [bin, 'graph', '--validate', '--strict-links', '--project', path.join(root, 'atelier.project.json')], {
+      cwd: root,
+      stdio: 'pipe',
+    })
+
     const filesByKey = new Map([
       ['alpha/target.md', targetBytes],
       ['alpha/tar\uFFFDget.md', nulTargetBytes],
@@ -3087,8 +3099,8 @@ Text <!1[z2](./r21-not-a-decl.md)>
       snapshot: {
         document: {
           schema: 'atelier-obsidian-source-snapshot/v1',
-          snapshotId: `snap-r22-${eolName}`,
-          workspaceId: 'ws-r22-test',
+          snapshotId: `snap-r23-${eolName}`,
+          workspaceId: 'ws-r23-test',
           capturedAt: '2026-01-05T10:00:00Z',
           readConsistency: 'single-read',
           graphPin: {
@@ -3115,7 +3127,7 @@ Text <!1[z2](./r21-not-a-decl.md)>
       },
       profile: {
         schema: 'atelier-obsidian-corpus-profile/v1',
-        workspaceId: 'ws-r22-test',
+        workspaceId: 'ws-r23-test',
         repositories: [{ repoId: 'alpha', root: 'repos/alpha', enrollment: 'enrolled' }],
         audience: { allow: ['team'] },
       },
@@ -3145,13 +3157,19 @@ Text <!1[z2](./r21-not-a-decl.md)>
     assert.ok(emittedText.includes(`> Quote [[${wikiTarget}${eol}> |quote alias]] here.`), `[${eolName}] expected blockquote wikilink intact: ${JSON.stringify(emittedText)}`)
     assert.ok(emittedText.includes(`- > ListQuote [[${wikiTarget}${eol}  > |list-quote alias]] here.`), `[${eolName}] expected list-quote wikilink intact: ${JSON.stringify(emittedText)}`)
     assert.ok(emittedText.includes(`> Spaced [[${wikiTarget} ${eol}> |spaced alias]] here.`), `[${eolName}] expected spaced blockquote wikilink intact: ${JSON.stringify(emittedText)}`)
+    assert.ok(emittedText.includes(`[[\u00A0${wikiTarget}\u00A0|nbsp alias]]`), `[${eolName}] expected NBSP wikilink rewritten cleanly: ${JSON.stringify(emittedText)}`)
+    assert.ok(emittedText.includes(`[[${wikiTarget}\f|ff alias]]`), `[${eolName}] expected form-feed wikilink rewritten cleanly: ${JSON.stringify(emittedText)}`)
+    assert.ok(emittedText.includes(`[[\u000b${wikiTarget}|target]]`), `[${eolName}] expected vertical-tab wikilink rewritten cleanly: ${JSON.stringify(emittedText)}`)
+    assert.ok(emittedText.includes(`[[${wikiTarget}\u3000|target]]`), `[${eolName}] expected ideographic-space wikilink rewritten cleanly: ${JSON.stringify(emittedText)}`)
+    assert.ok(emittedText.includes(`[[\uFEFF${wikiTarget}|target]]`), `[${eolName}] expected BOM wikilink rewritten cleanly: ${JSON.stringify(emittedText)}`)
+    assert.ok(emittedText.includes(`> NbspQuote [[\u00A0${wikiTarget}\u00A0${eol}> |nbsp-quote alias]] here.`), `[${eolName}] expected NBSP blockquote wikilink intact: ${JSON.stringify(emittedText)}`)
 
     // Re-scan authored body to prove every rewritten wikilink resolves cleanly without pulling `>` into href
     const authoredBody = emittedText.split('## Relations (generated)')[0]
     const rescannedWikis = scanMarkdownLinks(authoredBody).filter((l) => l.syntax === 'wikilink').map((l) => l.href)
     assert.deepEqual(
       rescannedWikis,
-      [wikiTarget, nulWikiTarget, wikiTarget, wikiTarget, wikiTarget],
+      [wikiTarget, nulWikiTarget, wikiTarget, wikiTarget, wikiTarget, wikiTarget, wikiTarget, wikiTarget, wikiTarget, wikiTarget, wikiTarget],
       `[${eolName}] rescanned materialized wikilinks must not absorb container markers`,
     )
   }

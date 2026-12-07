@@ -55,7 +55,7 @@ async function runCooperatively(iterator, options) {
 
 
 import { createHash } from 'node:crypto'
-import { normalizeMarkdownNul, unclosedFenceAtEnd, unescapeMarkdownDest } from '../../../graph/knowledge-graph.mjs'
+import { normalizeWikilinkTarget, unclosedFenceAtEnd, unescapeMarkdownDest } from '../../../graph/knowledge-graph.mjs'
 import {
   DERIVED_RELATION_TYPE, IDENTITY_KEYS, RELATION_TYPES, SCOPE_PRIMITIVES, assertObsidianContract, identityLineTexts, identitySuffix, manifestLayoutVersion, readableTitle,
   selectScope,
@@ -254,7 +254,7 @@ function linkEdits({ source, lens, occurrences, emittedTarget }) {
       edits.push({ ...target.key, start: targetRange.byteStart, end: targetRange.byteEnd, emitted: utf8(target.markdown) })
     } else if (occurrence.syntax === 'wikilink') {
       const whole = source.subarray(range.byteStart, range.byteEnd).toString('utf8')
-      if (normalizeMarkdownNul(written).trim() !== occurrence.href || !whole.startsWith('[[') || !whole.endsWith(']]')) {
+      if (normalizeWikilinkTarget(written) !== occurrence.href || !whole.startsWith('[[') || !whole.endsWith(']]')) {
         refuse('mixed-read', 'source bytes under a canonical link differ from the link the graph read')
       }
       edits.push({ ...target.key, start: targetRange.byteStart, end: targetRange.byteEnd, emitted: utf8(target.wikilink) })

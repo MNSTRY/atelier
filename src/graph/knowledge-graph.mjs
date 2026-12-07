@@ -783,8 +783,7 @@ function normalizeRefLabel(label) {
   // Note: this intentionally follows the CommonMark 0.31.2 spec rather than the
   // plain `.toUpperCase()` behavior of JS renderers (markdown-it, micromark,
   // commonmark.js), which fold `ı` to `I`.
-  const collapsed = String(label ?? '')
-    .replaceAll('\0', '\uFFFD')
+  const collapsed = normalizeMarkdownNul(label)
     .replace(/[\t\n\r ]+/g, ' ')
     .replace(/^ | $/g, '')
   if (!collapsed.includes('\u0131')) return collapsed.toLowerCase().toUpperCase()
@@ -804,15 +803,16 @@ function isEscapedAt(text, pos) {
 // and fragment, while returning `rawHrefLength` (written UTF-16 code units
 // before the fragment separator) so `targetRange` stays anchored to source text.
 function decodeAndSplitDest(rawTarget) {
+  const normalized = normalizeMarkdownNul(rawTarget)
   let decodedHref = ''
-  for (let i = 0; i < rawTarget.length; i += 1) {
-    const ch = rawTarget[i]
-    if (ch === '\\' && i + 1 < rawTarget.length && isAsciiPunctuation(rawTarget.charCodeAt(i + 1))) {
-      const escaped = rawTarget[i + 1]
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i]
+    if (ch === '\\' && i + 1 < normalized.length && isAsciiPunctuation(normalized.charCodeAt(i + 1))) {
+      const escaped = normalized[i + 1]
       if (escaped === '#') {
         return {
           href: decodedHref,
-          fragment: `#${unescapeMarkdownDest(rawTarget.slice(i + 2))}`,
+          fragment: `#${unescapeMarkdownDest(normalized.slice(i + 2))}`,
           rawHrefLength: i,
         }
       }
@@ -821,14 +821,14 @@ function decodeAndSplitDest(rawTarget) {
     } else if (ch === '#') {
       return {
         href: decodedHref,
-        fragment: `#${unescapeMarkdownDest(rawTarget.slice(i + 1))}`,
+        fragment: `#${unescapeMarkdownDest(normalized.slice(i + 1))}`,
         rawHrefLength: i,
       }
     } else {
-      decodedHref += ch === '\0' ? '\uFFFD' : ch
+      decodedHref += ch
     }
   }
-  return { href: decodedHref, fragment: '', rawHrefLength: rawTarget.length }
+  return { href: decodedHref, fragment: '', rawHrefLength: normalized.length }
 }
 
 // Parse optional inline Markdown link whitespace + CommonMark §6.3 title (`"..."`,
@@ -930,15 +930,20 @@ export function normalizeMarkdownNul(raw) {
   return s.includes('\0') ? s.replaceAll('\0', '\uFFFD') : s
 }
 
+export function normalizeWikilinkTarget(raw) {
+  return normalizeMarkdownNul(raw).trim()
+}
+
 export function unescapeMarkdownDest(raw) {
-  if (!raw.includes('\\') && !raw.includes('\0')) return raw
+  const normalized = normalizeMarkdownNul(raw)
+  if (!normalized.includes('\\')) return normalized
   let out = ''
-  for (let i = 0; i < raw.length; i += 1) {
-    if (raw[i] === '\\' && i + 1 < raw.length && isAsciiPunctuation(raw.charCodeAt(i + 1))) {
-      out += raw[i + 1]
+  for (let i = 0; i < normalized.length; i += 1) {
+    if (normalized[i] === '\\' && i + 1 < normalized.length && isAsciiPunctuation(normalized.charCodeAt(i + 1))) {
+      out += normalized[i + 1]
       i += 1
     } else {
-      out += raw[i] === '\0' ? '\uFFFD' : raw[i]
+      out += normalized[i]
     }
   }
   return out
@@ -2973,23 +2978,14 @@ function matchWikilinkAt(buf, pos, limits) {
     if (limits.nextDoubleClose === -1) return null
   }
   let i = pos + 2
-  let targetStart = i
+  const rawTargetStart = i
   while (i < buf.length) {
     const ch = buf[i]
     if (ch === '[' || ch === ']' || ch === '|' || ch === '#' || ch === '^') break
     i += 1
   }
-  let targetEnd = i
-  // Anchor `targetRange` to the trimmed target text so surrounding spaces and
-  // line breaks (including container prefixes like `> ` / `  > ` on the next
-  // line) never sit inside the rewritten target span (Opus R21-1, Sol R20 #3).
-  while (targetStart < targetEnd && (buf[targetStart] === ' ' || buf[targetStart] === '\t' || buf[targetStart] === '\n')) {
-    targetStart += 1
-  }
-  while (targetEnd > targetStart && (buf[targetEnd - 1] === ' ' || buf[targetEnd - 1] === '\t' || buf[targetEnd - 1] === '\n')) {
-    targetEnd -= 1
-  }
-  if (targetEnd <= targetStart) return null
+  const rawTargetEnd = i
+  if (rawTargetEnd <= rawTargetStart) return null
   let fragStart = i
   let fragEnd = i
   if (i < buf.length && (buf[i] === '#' || buf[i] === '^')) {
@@ -3010,11 +3006,21 @@ function matchWikilinkAt(buf, pos, limits) {
     }
   }
   if (i + 1 < buf.length && buf[i] === ']' && buf[i + 1] === ']') {
+    const rawTarget = buf.slice(rawTargetStart, rawTargetEnd)
+    // Anchor `targetRange` to the JS `.trim()`-trimmed target text via the shared
+    // `normalizeWikilinkTarget` helper so leading/trailing Unicode whitespace,
+    // surrounding line breaks, and container prefixes (`> ` / `- > `) never sit
+    // inside the rewritten target span (Sol R20 #3, Opus R21-1, Sol R22 #1, Opus R22-1).
+    const trimmedTarget = normalizeWikilinkTarget(rawTarget)
+    if (!trimmedTarget) return null
+    const lead = rawTarget.indexOf(trimmedTarget)
+    const targetStart = rawTargetStart + lead
+    const targetEnd = targetStart + trimmedTarget.length
     return {
       end: i + 2,
       targetStart,
       targetEnd,
-      href: buf.slice(targetStart, targetEnd),
+      href: trimmedTarget,
       fragment: fragEnd > fragStart ? buf.slice(fragStart, fragEnd) : '',
     }
   }
@@ -3054,7 +3060,7 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
   if (buf.indexOf('[') === -1) return
 
   // CommonMark §2.3 replaces U+0000 NUL with U+FFFD (same 1 UTF-16 code unit, preserving exact offsets).
-  if (buf.includes('\0')) buf = buf.replaceAll('\0', '\uFFFD')
+  buf = normalizeMarkdownNul(buf)
 
   const mapStart = singleSeg
     ? (b) => singleStart + b
