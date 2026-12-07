@@ -270,3 +270,174 @@ export function createLearningStore({ workspaceRoot = process.cwd(), workspaceId
     },
   });
 }
+
+// Verify an exported private learning bundle's outer digest, closed envelope,
+// workspace ID, authority invariants, per-event & aggregate byte ceilings,
+// full hash-chained event history, request uniqueness, makeRecord lifecycle replay,
+// and snapshot consistency (matching the on-disk journal reader's invariants).
+export function verifyLearningExportBundle(bundle) {
+  const errors = [];
+  if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+    return { ok: false, errors: ['export bundle must be an object'] };
+  }
+  const expectedKeys = ['schema', 'workspaceId', 'revision', 'visibility', 'authority', 'history', 'snapshot', 'digest'];
+  const actualKeys = Object.keys(bundle);
+  if (actualKeys.length !== expectedKeys.length || !expectedKeys.every((key) => Object.hasOwn(bundle, key))) {
+    errors.push('export bundle does not match closed export envelope');
+  }
+  if (bundle.schema !== schema('export')) errors.push(`unexpected export schema "${bundle.schema ?? ''}"`);
+  if (typeof bundle.workspaceId !== 'string' || validateLearningValue('id', bundle.workspaceId).length > 0) {
+    errors.push('export bundle workspaceId is invalid');
+  }
+  if (bundle.visibility !== 'private') errors.push('export bundle visibility must be private');
+  if (
+    !bundle.authority ||
+    typeof bundle.authority !== 'object' ||
+    Array.isArray(bundle.authority) ||
+    Object.keys(bundle.authority).length !== 3 ||
+    bundle.authority.authenticated !== false ||
+    bundle.authority.importedActivation !== false ||
+    bundle.authority.automaticPublication !== false
+  ) {
+    errors.push('export bundle authority block must remain private and non-activating');
+  }
+  if (!Array.isArray(bundle.history)) errors.push('export bundle missing history array');
+  else if (bundle.history.length > LEARNING_MAX_EVENTS) errors.push('export bundle exceeds maximum learning events');
+  if (!bundle.snapshot || typeof bundle.snapshot !== 'object' || Array.isArray(bundle.snapshot)) {
+    errors.push('export bundle missing snapshot object');
+  }
+  if (errors.length) return { ok: false, errors };
+
+  // Enforce per-event and aggregate journal byte bounds before hashing the outer bundle.
+  let aggregateEventBytes = 0;
+  for (let i = 0; i < bundle.history.length; i += 1) {
+    const event = bundle.history[i];
+    try {
+      boundedLearningValue(event);
+    } catch (err) {
+      errors.push(`event ${i + 1} exceeds learning bounds: ${err.message}`);
+      return { ok: false, errors };
+    }
+    const eventBytes = Buffer.byteLength(canonicalize(event) + '\n', 'utf8');
+    if (eventBytes > LEARNING_MAX_BYTES + 1) {
+      errors.push(`event ${i + 1} exceeds per-event byte ceiling`);
+      return { ok: false, errors };
+    }
+    aggregateEventBytes += eventBytes;
+    if (aggregateEventBytes > LEARNING_MAX_JOURNAL_BYTES) {
+      errors.push('export bundle exceeds aggregate learning journal byte ceiling');
+      return { ok: false, errors };
+    }
+  }
+  if (typeof bundle.digest !== 'string' || learningDigest(unsealed(bundle)) !== bundle.digest) {
+    return { ok: false, errors: ['export bundle digest mismatch'] };
+  }
+
+  let state = initial(bundle.workspaceId);
+  const seenRequestIds = new Set();
+  for (const event of bundle.history) {
+    try {
+      valid('event', event);
+    } catch (err) {
+      errors.push(`invalid event schema at revision ${event?.revision ?? state.revision + 1}: ${err.message}`);
+      break;
+    }
+    const expectedRevision = state.revision + 1;
+    if (event.workspaceId !== bundle.workspaceId) {
+      errors.push(`event workspace mismatch at revision ${event.revision}`);
+      break;
+    }
+    if (event.revision !== expectedRevision) {
+      errors.push(`history revision gap: expected ${expectedRevision}, got ${event.revision}`);
+      break;
+    }
+    if (event.id !== `event:${expectedRevision}`) {
+      errors.push(`unexpected event identifier "${event.id}" at revision ${expectedRevision}`);
+      break;
+    }
+    if (event.previousDigest !== state.headDigest) {
+      errors.push(`history hash chain broken at revision ${event.revision}`);
+      break;
+    }
+    if (seenRequestIds.has(event.request.requestId)) {
+      errors.push(`duplicate request identifier "${event.request.requestId}" at revision ${event.revision}`);
+      break;
+    }
+    seenRequestIds.add(event.request.requestId);
+    if (event.requestDigest !== learningDigest({ request: event.request, actor: event.actor })) {
+      errors.push(`request digest mismatch at revision ${event.revision}`);
+      break;
+    }
+    if (typeof event.digest !== 'string' || learningDigest(unsealed(event)) !== event.digest) {
+      errors.push(`event digest mismatch at revision ${event.revision}`);
+      break;
+    }
+    if (!event.record || typeof event.record.digest !== 'string' || learningDigest(unsealed(event.record)) !== event.record.digest) {
+      errors.push(`record digest mismatch at revision ${event.revision}`);
+      break;
+    }
+    try {
+      const expectedRecord = makeRecord(state, event.request, event.actor, event.createdAt);
+      if (canonicalize(expectedRecord) !== canonicalize(event.record)) {
+        errors.push(`record content does not match lifecycle rule at revision ${event.revision}`);
+        break;
+      }
+      state = applyEvent(event, state);
+    } catch (err) {
+      errors.push(`lifecycle replay refused at revision ${event.revision}: ${err.message}`);
+      break;
+    }
+  }
+  if (!errors.length && bundle.revision !== state.revision) {
+    errors.push(`bundle revision ${bundle.revision} does not match replayed revision ${state.revision}`);
+  }
+  if (!errors.length) {
+    const reconstructed = publicSnapshot(state);
+    if (canonicalize(bundle.snapshot) !== canonicalize(reconstructed)) {
+      errors.push('export bundle snapshot does not match replayed history');
+    }
+  }
+  if (errors.length) return { ok: false, errors };
+  return {
+    ok: true,
+    workspaceId: bundle.workspaceId,
+    revision: state.revision,
+    headDigest: state.headDigest,
+    eventCount: bundle.history.length,
+    errors: [],
+  };
+}
+
+// Deterministically compare two verified private learning exports (e.g. across two machines)
+// to plan a safe backup/sync without auto-activating remote lessons.
+export function planLearningJournalSync({ localExport, remoteExport }) {
+  const localCheck = verifyLearningExportBundle(localExport);
+  if (!localCheck.ok) refuse('LEARNING_HISTORY', `local export invalid: ${localCheck.errors[0]}`);
+  const remoteCheck = verifyLearningExportBundle(remoteExport);
+  if (!remoteCheck.ok) refuse('LEARNING_HISTORY', `remote export invalid: ${remoteCheck.errors[0]}`);
+  if (localExport.workspaceId !== remoteExport.workspaceId) {
+    refuse('LEARNING_SCOPE', 'cannot compare learning exports from different workspaces');
+  }
+  const minLen = Math.min(localExport.history.length, remoteExport.history.length);
+  let commonRevision = 0;
+  for (let i = 0; i < minLen; i += 1) {
+    if (localExport.history[i].digest !== remoteExport.history[i].digest) break;
+    commonRevision = i + 1;
+  }
+  const localOnlyEvents = localExport.history.slice(commonRevision).map(e => ({ revision: e.revision, id: e.id, operation: e.request.operation, digest: e.digest }));
+  const remoteOnlyEvents = remoteExport.history.slice(commonRevision).map(e => ({ revision: e.revision, id: e.id, operation: e.request.operation, digest: e.digest }));
+  let status = 'in-sync';
+  if (localOnlyEvents.length > 0 && remoteOnlyEvents.length === 0) status = 'fast-forward-remote';
+  else if (remoteOnlyEvents.length > 0 && localOnlyEvents.length === 0) status = 'fast-forward-local';
+  else if (localOnlyEvents.length > 0 && remoteOnlyEvents.length > 0) status = 'diverged';
+  return {
+    workspaceId: localExport.workspaceId,
+    status,
+    commonRevision,
+    localRevision: localExport.revision,
+    remoteRevision: remoteExport.revision,
+    localOnlyEvents,
+    remoteOnlyEvents,
+    authority: { autoActivateRemoteLessons: false },
+  };
+}

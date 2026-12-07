@@ -256,6 +256,23 @@ reported. An external relation target has no local record and is skipped.
 Programmatic callers use `inspectGraphStructure(graph)` from
 `@mnstry/atelier/graph/structure` on the value `buildGraph` returns.
 
+## Source Origin and Strict Link Checks
+
+Markdown records may optionally declare `kg.origin` in front matter using the
+closed vocabulary: `human-authored`, `collected-reference`, `machine-summary`,
+`machine-metadata`, `human-decision`, or `unknown`. This is a self-declared
+source label; omitted origins default to `unknown` via `resolveNodeOrigin(node)`.
+`atelier knowledge context --question "..." --origins LIST` filters retrieval to
+records matching the comma-separated origin list (blank entries are refused).
+Non-Markdown v1 sidecars (`mnstry.source-sidecar@v1`) remain closed and do not
+carry `kg.origin`.
+
+Passing `--strict-links` to `atelier graph` or `atelier graph --validate` fails
+closed (exit 1) when local Markdown or wikilinks report `link-target-unresolved`,
+`link-target-outside-enrolled-roots`, `link-target-ambiguous`,
+`link-href-malformed`, or `link-source-not-utf8` in the same canonical build.
+Unrecognized `--strict*` flags exit 2.
+
 ## Projection Rules
 
 The graph feeds local views, readiness reports, and dry-run exports. A local

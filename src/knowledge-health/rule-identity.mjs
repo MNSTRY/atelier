@@ -11,21 +11,21 @@ export const ruleIdentity = Object.freeze({
     },
     {
       "path": "src/knowledge/context.mjs",
-      "bytes": 12590,
-      "sha256": "29a73bc8e1afa498f1ed11e158379317cf738a898a68930d95b90b1f1f395d0d",
-      "blob": "7d2be260883267277050c6f7f1f0b0cd6888e5a4"
+      "bytes": 13142,
+      "sha256": "5cdcd58e892fa77c6d2f164ec406b66747628abdc444c09168dcaafb5b18a734",
+      "blob": "9819edcb18d5b0b511f6eb559881008f18588a83"
     },
     {
       "path": "src/graph/graph.mjs",
-      "bytes": 10563,
-      "sha256": "c16bd2dd89f2e9216c42d19c9d0e108242b6d609fa49633216921fdcf54d57b2",
-      "blob": "a4af3cd2cdb1f8c9922c5ea0b0f3047c0c5c6978"
+      "bytes": 12677,
+      "sha256": "3b39fc7f10ec8fc2246d7251cc7cf347dfab0279f9558866d9a2ac2cf27006b7",
+      "blob": "182df01c2e24e4c4b33480fcd4f8d70abe0d7a33"
     },
     {
       "path": "src/graph/knowledge-graph.mjs",
-      "bytes": 66693,
-      "sha256": "844be80e4b43faa94bd4ab0e4546bd4a06b693fc9533cf81a432e610af12ff58",
-      "blob": "e829c93d04f27935f9797a61a4aaa93e02e01f32"
+      "bytes": 68703,
+      "sha256": "5d30932f4c85b8ccb77fc37ba77f16687481ac7ea39176e7fc05c3651970062d",
+      "blob": "5541adc1827626351eca31a7c702516451d5c7fa"
     },
     {
       "path": "templates/knowledge-workspace/knowledge-plan.schema.json",

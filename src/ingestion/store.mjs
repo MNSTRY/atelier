@@ -370,3 +370,65 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
     },
   });
 }
+
+export const INGESTION_BATCH_MAX_SOURCES = 128;
+
+// Deduplicate candidate sources by content digest before planning or model triage.
+// Keeps the first source for each unique digest and preserves every duplicate path/id
+// under duplicatesByDigest so each project retains its own ownership and access boundary.
+const VALID_CONTENT_DIGEST = /^(?:sha256:)?([0-9a-f]{64})$/i;
+
+export function normalizeSha256Digest(rawDigest) {
+  if (typeof rawDigest !== 'string') return null;
+  const match = VALID_CONTENT_DIGEST.exec(rawDigest.trim());
+  return match ? `sha256:${match[1].toLowerCase()}` : null;
+}
+
+export function deduplicateSourcesByDigest(sources = []) {
+  if (!Array.isArray(sources)) refuse('INGESTION_INVALID', 'sources must be an array');
+  const seen = new Map();
+  const unique = [];
+  const duplicatesByDigest = Object.create(null);
+  let duplicateCount = 0;
+  for (const source of sources) {
+    const digest = normalizeSha256Digest(source?.sourceDigest ?? source?.digest);
+    if (!digest) {
+      unique.push(source);
+      continue;
+    }
+    if (!seen.has(digest)) {
+      seen.set(digest, source);
+      unique.push(source);
+    } else {
+      duplicateCount += 1;
+      if (!duplicatesByDigest[digest]) duplicatesByDigest[digest] = [seen.get(digest)];
+      duplicatesByDigest[digest].push(source);
+    }
+  }
+  return {
+    totalCount: sources.length,
+    uniqueCount: unique.length,
+    duplicateCount,
+    unique,
+    duplicatesByDigest,
+  };
+}
+
+// Split large corpora deterministically into bounded plan chunks (up to 128 items each)
+// without relaxing the per-plan safety ceiling enforced by store.plan() and store.run().
+export function chunkSourcesForPlans(sources = [], { maxPerPlan = INGESTION_BATCH_MAX_SOURCES } = {}) {
+  if (!Array.isArray(sources)) refuse('INGESTION_INVALID', 'sources must be an array');
+  if (!Number.isInteger(maxPerPlan) || maxPerPlan < 1 || maxPerPlan > INGESTION_BATCH_MAX_SOURCES) {
+    refuse('INGESTION_INVALID', `maxPerPlan must be an integer from 1 to ${INGESTION_BATCH_MAX_SOURCES}`);
+  }
+  const chunks = [];
+  for (let offset = 0; offset < sources.length; offset += maxPerPlan) {
+    chunks.push({
+      chunkIndex: chunks.length,
+      offset,
+      count: Math.min(maxPerPlan, sources.length - offset),
+      sources: sources.slice(offset, offset + maxPerPlan),
+    });
+  }
+  return chunks;
+}

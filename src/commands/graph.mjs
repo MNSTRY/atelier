@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
-import { buildGraph, runGraphCommand } from '../graph/graph.mjs'
+import { buildGraphWithInspection, runGraphCommand } from '../graph/graph.mjs'
 import { inspectGraphStructure } from '../graph/structure.mjs'
 import { knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
 import { commandProject } from '../project/config.mjs'
@@ -24,10 +24,21 @@ function printStructureWarnings(argv) {
 // --check it does not compare against the committed artifact, so a valid edit
 // that has not been rebuilt yet passes. Exit 1 only on errors.
 function validate(argv) {
-  const project = commandProject({ argv: argv.filter((arg) => arg !== '--validate') })
-  const graph = buildGraph(project)
+  const unknownStrict = argv.find((arg) => arg.startsWith('--strict') && arg !== '--strict-links')
+  if (unknownStrict) {
+    console.error(`unknown graph flag: ${unknownStrict} (did you mean --strict-links?)`)
+    process.exitCode = 2
+    return
+  }
+  const strictLinks = argv.includes('--strict-links')
+  const project = commandProject({ argv: argv.filter((arg) => arg !== '--validate' && arg !== '--strict-links') })
+  const { graph, strictLinkErrors } = buildGraphWithInspection(project)
   let errors = graph.errors.length
   for (const message of graph.errors) console.error(message)
+  if (strictLinks && strictLinkErrors.length) {
+    errors += strictLinkErrors.length
+    for (const message of strictLinkErrors) console.error(message)
+  }
   if (!graph.errors.length) {
     for (const finding of inspectGraphStructure(graph)) console.warn(`warning: ${finding.message}`)
     for (const finding of knowledgeConstraintFindings(project)) {

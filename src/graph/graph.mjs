@@ -5,13 +5,17 @@ import { VALID_AUDIENCES as PROJECTION_AUDIENCES } from '../projection/policy.mj
 import {
   REPO_ACCESS_SCHEMA,
   VALID_RELATION_TYPES,
+  VALID_SOURCE_ORIGINS,
   buildKnowledgeGraphSteps,
   createGraphFileCache,
+  edgeLayer,
   parseYamlSubset,
+  resolveNodeOrigin,
   runGraphSteps,
+  summarizeDiagnostics,
 } from './knowledge-graph.mjs'
 
-export { createGraphFileCache }
+export { createGraphFileCache, VALID_SOURCE_ORIGINS, edgeLayer, resolveNodeOrigin, summarizeDiagnostics }
 
 // Compatibility exports. Parsing, census, validation, and diagnostics all live
 // in knowledge-graph.mjs; this module only projects its canonical result into
@@ -90,6 +94,7 @@ function compatibilityNode(node) {
     type: node.kgType,
     status: node.status,
     audience: node.audience,
+    ...(node.origin !== undefined ? { origin: node.origin } : {}),
     ...(node.classification === 'unclassified'
       ? { classification: 'unclassified', classificationReason: node.classificationReason }
       : {}),
@@ -192,8 +197,43 @@ export function* buildCanonicalGraphSteps(project, { isLinkTargetEligible, isAss
   }
 }
 
-export function buildGraph(project) {
-  const { input, result } = canonicalBuild(project)
+function formatLinkDiagnostic(diag) {
+  const location = Number.isInteger(diag.line)
+    ? `:${diag.line}`
+    : diag.range && Number.isInteger(diag.range.start)
+      ? `@${diag.range.start}-${diag.range.end}`
+      : ''
+  const target = diag.href ? ` (${diag.href})` : ''
+  const detail = diag.message ? ` — ${diag.message}` : ''
+  return `${diag.repo}/${diag.path}${location}: ${diag.code}${target}${detail}`
+}
+
+const STRICT_LINK_CODES = new Set([
+  'link-target-unresolved',
+  'link-target-outside-enrolled-roots',
+  'link-target-ambiguous',
+  'link-href-malformed',
+  'link-source-not-utf8',
+])
+
+function strictLinkErrorsFromResult(result) {
+  return (result.linkDiagnostics ?? [])
+    .filter((diag) => STRICT_LINK_CODES.has(diag.code))
+    .map(formatLinkDiagnostic)
+}
+
+function ignoredSidecarWarningsFromResult(result) {
+  return (result.ignoredSidecars ?? []).map((found) => ({
+    severity: 'warning',
+    code: 'ignored-sidecar',
+    repo: found.repo,
+    path: found.path,
+    sidecar: found.sidecar,
+    message: `${found.repo}/${found.sidecar}: sidecar is git-ignored and was refused; it cannot enroll ${found.path} or describe it`,
+  }))
+}
+
+function buildGraphFromCanonical(project, input, result) {
   const canonical = result.workspaceGraph ?? { nodes: [], edges: [], diagnostics: [] }
   const nodes = canonical.nodes.map(compatibilityNode)
   // The legacy artifact exposes declared relations only. Derived Markdown-link
@@ -215,29 +255,51 @@ export function buildGraph(project) {
   }
 }
 
+export function buildGraph(project) {
+  const { input, result } = canonicalBuild(project)
+  return buildGraphFromCanonical(project, input, result)
+}
+
+export function buildGraphWithInspection(project) {
+  const { input, result } = canonicalBuild(project)
+  return {
+    graph: buildGraphFromCanonical(project, input, result),
+    ignoredSidecars: ignoredSidecarWarningsFromResult(result),
+    strictLinkErrors: strictLinkErrorsFromResult(result),
+  }
+}
+
 // Machine-local ignored-sidecar observations stay outside generated artifacts.
 export function ignoredSidecarWarnings(project) {
   const { result } = canonicalBuild(project)
-  return (result.ignoredSidecars ?? []).map((found) => ({
-    severity: 'warning',
-    code: 'ignored-sidecar',
-    repo: found.repo,
-    path: found.path,
-    sidecar: found.sidecar,
-    message: `${found.repo}/${found.sidecar}: sidecar is git-ignored and was refused; it cannot enroll ${found.path} or describe it`,
-  }))
+  return ignoredSidecarWarningsFromResult(result)
+}
+
+export function unresolvedLinkErrors(project) {
+  const { result } = canonicalBuild(project)
+  return strictLinkErrorsFromResult(result)
 }
 
 export function runGraphCommand(argv = process.argv.slice(2)) {
+  const unknownStrict = argv.find((arg) => arg.startsWith('--strict') && arg !== '--strict-links')
+  if (unknownStrict) {
+    console.error(`unknown graph flag: ${unknownStrict} (did you mean --strict-links?)`)
+    process.exit(2)
+  }
   const check = argv.includes('--check')
+  const strictLinks = argv.includes('--strict-links')
   const project = commandProject({ argv })
-  const graph = buildGraph(project)
-  for (const warning of ignoredSidecarWarnings(project)) console.warn(`warning: ${warning.message}`)
+  const { graph, ignoredSidecars, strictLinkErrors } = buildGraphWithInspection(project)
+  for (const warning of ignoredSidecars) console.warn(`warning: ${warning.message}`)
   if (graph.errors.length) {
     console.error(graph.errors.join('\n'))
     if (graph.errors.some((error) => error.includes(': non-Markdown source requires sidecar '))) {
       console.error('Next: run atelier enroll documents with the same --project path to write private sidecars for documents that have none, review them, then rerun atelier graph.')
     }
+    process.exit(1)
+  }
+  if (strictLinks && strictLinkErrors.length) {
+    console.error(strictLinkErrors.join('\n'))
     process.exit(1)
   }
   if (check) {

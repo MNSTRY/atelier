@@ -172,3 +172,60 @@ export function prepareIngestionJudgments(input, contracts, {model = 'jev-1.13.0
 export function requirePrepared(batch, model) {
   requireThat(prepared.get(batch)?.model === model, 'fresh-prepared-batch-required');
 }
+
+// Offline pre-flight estimator for high-volume triage runs. Never performs network I/O
+// or assumes vendor pricing; reports both token volume and expected human review burden.
+export function estimateJevTriageBudget(
+  sources = [],
+  { avgTokensPerSource = 500, usdPerMillionInputTokens = null, estimatedAmbiguityRate = 0.1 } = {},
+) {
+  requireThat(Array.isArray(sources), 'sources-array-required');
+  requireThat(Number.isFinite(avgTokensPerSource) && avgTokensPerSource > 0, 'positive-avg-tokens-required');
+  requireThat(
+    usdPerMillionInputTokens === null || (Number.isFinite(usdPerMillionInputTokens) && usdPerMillionInputTokens >= 0),
+    'non-negative-price-required',
+  );
+  requireThat(
+    Number.isFinite(estimatedAmbiguityRate) && estimatedAmbiguityRate >= 0 && estimatedAmbiguityRate <= 1,
+    'ambiguity-rate-range-required',
+  );
+  const seenDigests = new Set();
+  let uniqueSources = 0;
+  let duplicateSourcesSkipped = 0;
+  let estimatedInputTokens = 0;
+  const VALID_DIGEST = /^(?:sha256:)?([0-9a-f]{64})$/i;
+  for (const source of sources) {
+    const rawDigest = source?.sourceDigest ?? source?.digest;
+    const match = typeof rawDigest === 'string' ? VALID_DIGEST.exec(rawDigest.trim()) : null;
+    const digest = match ? `sha256:${match[1].toLowerCase()}` : null;
+    if (digest) {
+      if (seenDigests.has(digest)) {
+        duplicateSourcesSkipped += 1;
+        continue;
+      }
+      seenDigests.add(digest);
+    }
+    uniqueSources += 1;
+    const rawBytes = source?.inputBytes ?? source?.bytes;
+    const byteTokens =
+      typeof rawBytes === 'number' && Number.isFinite(rawBytes) && rawBytes > 0
+        ? Math.ceil(rawBytes / 4)
+        : avgTokensPerSource;
+    estimatedInputTokens += byteTokens;
+  }
+  const estimatedInputUsd =
+    usdPerMillionInputTokens === null
+      ? null
+      : Number(((estimatedInputTokens / 1_000_000) * usdPerMillionInputTokens).toFixed(6));
+  const estimatedHumanReviewItems = Math.ceil(uniqueSources * estimatedAmbiguityRate);
+  return freeze({
+    totalSources: sources.length,
+    uniqueSources,
+    duplicateSourcesSkipped,
+    estimatedInputTokens,
+    estimatedInputUsd,
+    estimatedHumanReviewItems,
+    estimateNotice:
+      'Offline pre-flight estimate only; actual provider tokens, retries, and human review time must be measured on real runs.',
+  });
+}

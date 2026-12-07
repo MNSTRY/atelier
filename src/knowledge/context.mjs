@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { openRegularFileNoFollow } from '../project/private-state.mjs'
+import { VALID_SOURCE_ORIGINS, resolveNodeOrigin } from '../graph/knowledge-graph.mjs'
 import { contextEligible, digest } from './plan.mjs'
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
@@ -54,14 +55,21 @@ function sourceText(project, node, cache, maxBytes) {
   } finally { fs.closeSync(fd) }
 }
 
-export function createKnowledgeContext({ project, plan, sha256: planSha256, graph, cache, question, mode = 'graph', maxBytes = plan.budget.maxContextBytes }) {
+export function createKnowledgeContext({ project, plan, sha256: planSha256, graph, cache, question, mode = 'graph', maxBytes = plan.budget.maxContextBytes, origins = null }) {
   if (!graph.ok) throw new Error('knowledge context requires a valid current graph')
   if (!/^[a-f0-9]{64}$/.test(planSha256 ?? '')) throw new Error('knowledge context requires the raw plan SHA-256 from readKnowledgePlan')
   if (!['graph', 'lexical'].includes(mode)) throw new Error('unknown retrieval mode')
   if (typeof question !== 'string' || !question.trim() || question.length > 1000) throw new Error('question must contain 1 to 1000 characters')
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 8192 || maxBytes > plan.budget.maxContextBytes) throw new Error('max-bytes must be between 8192 and the plan budget')
+  let originFilter = null
+  if (origins !== null) {
+    if (!Array.isArray(origins) || !origins.length || !origins.every(o => typeof o === 'string' && VALID_SOURCE_ORIGINS.has(o))) {
+      throw new Error('origins must be a non-empty list of valid source origins')
+    }
+    originFilter = new Set(origins)
+  }
   const query = terms(question)
-  const eligible = graph.nodes.filter(contextEligible)
+  const eligible = graph.nodes.filter(n => contextEligible(n) && (!originFilter || originFilter.has(resolveNodeOrigin(n))))
   const eligibleById = new Map(eligible.map(n => [n.id, n]))
   const ranked = eligible.map(node => {
     const haystack = new Set(terms([node.title, node.summary, ...node.tags].join(' ')))
@@ -151,6 +159,7 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
     try { source = sourceText(project, node, cache, Math.min(plan.budget.maxSourceBytes, maxBytes)) }
     catch (error) { omit(node, omissionReason(error)); continue }
     packet.sources.push({ id: node.id, repo: node.repo, path: node.path, audience: node.audience, status: node.status,
+      ...(node.origin !== undefined ? { origin: node.origin } : {}),
       sha256: source.sha256, lines: { start: 1, end: source.text ? source.text.split('\n').length - Number(source.text.endsWith('\n')) : 0 }, reasons: [...new Set(reasons)], text: source.text })
     packet.budget.sourceBytes += source.sourceBytes
     const ids = new Set(packet.sources.map(s => s.id))

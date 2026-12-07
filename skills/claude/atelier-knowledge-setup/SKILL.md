@@ -23,15 +23,27 @@ existing configuration. Never use unscoped `npx atelier`.
 
 ## Design the minimum ontology
 
-Read the bundled `docs/start/knowledge-setup.md`. Give each domain concept a
+Read the bundled `docs/start/knowledge-setup.md`. Use the installed Atelier
+ontology, `GraphMark`, `supersedes`, and `atelier learn` primitives rather than
+ad-hoc side scripts. Keep compiled source graphs separate from `GraphMark`
+records and reviewed decisions so rebuilding compiled artifacts leaves separate
+mark records untouched. Give each domain concept a
 definition, identity rule, and `concept:...` tag. Map relationships to the
 existing native source predicates only where meaning is preserved. Keep rich
 assertions, their passages, qualifications, and review state in source records
 or consumer schemas. Do not turn negation, possibility, or future intention
 into an accepted positive edge. Do not merge entities from names alone.
 
+Preserve source origin and authorship whenever the source records it: keep
+owner-authored writing, collected third-party references, machine-generated
+summaries, and machine filing metadata distinct, and leave unknown authorship
+explicitly unknown. Never misclassify a human-written note as machine-authored
+merely because it carries automated routing or filing metadata.
+
 Run `atelier knowledge check`. Explain unused concepts, absent directed
-relationships, unclassified sources, and real uncertainty. A valid graph does
+relationships, unclassified sources, and real uncertainty in plain language
+focused on supported decisions and affected work rather than raw node or edge
+counts. A valid graph does
 not establish truth, source rights, or acceptance.
 
 After you change governed files, run `atelier check --changed` and repair what

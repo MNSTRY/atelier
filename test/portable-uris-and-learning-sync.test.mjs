@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { createPortableUriResolver } from '../src/runtime/path-labels.mjs'
+import {
+  createLearningStore,
+  learningDigest,
+  planLearningJournalSync,
+  verifyLearningExportBundle,
+} from '../src/learning/store.mjs'
+
+test('createPortableUriResolver round-trips paths across POSIX, Windows drive, and UNC mounts and fails closed on edge cases', () => {
+  const mac = createPortableUriResolver({
+    vault: '/Volumes/Fixture/Equipment Vault',
+    repo: '/Volumes/Fixture/Equipment Vault/Repos',
+  })
+  const win = createPortableUriResolver({
+    vault: 'D:\\Fixture\\Equipment Vault',
+    repo: 'D:\\Fixture\\Equipment Vault\\Repos',
+    share: '\\\\FileServer\\ToolShare',
+  })
+
+  // Longest mount prefix wins
+  const repoUri = mac.toPortableUri('/Volumes/Fixture/Equipment Vault/Repos/guide/index.md')
+  assert.equal(repoUri, 'repo://guide/index.md')
+  assert.equal(win.fromPortableUri(repoUri), 'D:\\Fixture\\Equipment Vault\\Repos\\guide\\index.md')
+
+  // Windows drive path converts cleanly to portable URI and resolves on POSIX
+  const vaultUri = win.toPortableUri('D:\\Fixture\\Equipment Vault\\logs\\2026\\inspection.md')
+  assert.equal(vaultUri, 'vault://logs/2026/inspection.md')
+  assert.equal(mac.fromPortableUri(vaultUri), '/Volumes/Fixture/Equipment Vault/logs/2026/inspection.md')
+
+  // Windows UNC path matches case-insensitively and preserves UNC prefix
+  const uncUri = win.toPortableUri('\\\\fileserver\\toolshare\\archive\\log.md')
+  assert.equal(uncUri, 'share://archive/log.md')
+  assert.equal(win.fromPortableUri(uncUri), '\\\\FileServer\\ToolShare\\archive\\log.md')
+
+  // Outside any mount returns null
+  assert.equal(mac.toPortableUri('/tmp/unmounted/file.md'), null)
+
+  // Fail-closed on reserved schemes, relative roots, traversal, POSIX backslashes, Windows-illegal segments
+  assert.throws(() => createPortableUriResolver({ https: '/Volumes/Fixture/Web' }), /reserved mount alias/)
+  assert.throws(() => createPortableUriResolver({ rel: 'relative/path' }), /absolute root/)
+  assert.throws(() => mac.fromPortableUri('vault://../secrets.txt'), /traversal/)
+  assert.throws(() => mac.toPortableUri('/Volumes/Fixture/Equipment Vault/../secrets.txt'), /traversal/)
+  assert.throws(() => mac.toPortableUri('/Volumes/Fixture/Equipment Vault/./note.md'), /traversal/)
+  assert.throws(() => mac.toPortableUri('/Volumes/Fixture/Equipment Vault/part\\one.md'), /backslashes/)
+  assert.throws(() => win.fromPortableUri('vault://logs/draft.md:hidden'), /Windows-invalid/)
+  assert.throws(() => mac.fromPortableUri('unknown://file.md'), /unknown mount alias/)
+})
+
+test('verifyLearningExportBundle and planLearningJournalSync enforce full replay, authority invariants, and divergence detection', (t) => {
+  const mkWs = (suffix) => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `atelier-learn-sync-${suffix}-`)))
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    execFileSync('git', ['init', '-q', dir])
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.atelier-local/\n')
+    return dir
+  }
+  const dirA = mkWs('a')
+  const dirB = mkWs('b')
+  const storeA = createLearningStore({ workspaceRoot: dirA, workspaceId: 'garden-ws' })
+  const storeB = createLearningStore({ workspaceRoot: dirB, workspaceId: 'garden-ws' })
+  const actor = { id: 'local-owner', kind: 'human' }
+
+  storeA.execute(
+    {
+      requestId: 'req-1',
+      expectedRevision: 0,
+      operation: 'capture',
+      input: {
+        id: 'obs-1',
+        signal: 'user-correction',
+        text: 'Put shortages first in the equipment inventory summary.',
+        interpretation: 'explicit',
+        scope: { project: 'invented-garden', activity: 'weekly-review' },
+        source: { ref: 'logs/review-1.md', digest: null },
+      },
+    },
+    { actor },
+  )
+  const exportA1 = storeA.export()
+  const checkA1 = verifyLearningExportBundle(exportA1)
+  assert.equal(checkA1.ok, true)
+  assert.equal(checkA1.revision, 1)
+  assert.equal(checkA1.eventCount, 1)
+
+  // Tampered export fails closed
+  const tampered = structuredClone(exportA1)
+  tampered.history[0].record.text = 'Altered text'
+  assert.equal(verifyLearningExportBundle(tampered).ok, false)
+
+  // Missing snapshot fails closed
+  const noSnap = structuredClone(exportA1)
+  delete noSnap.snapshot
+  assert.equal(verifyLearningExportBundle(noSnap).ok, false)
+
+  // Rewritten authority block (even with recomputed digest) fails closed
+  const badAuth = structuredClone(exportA1)
+  delete badAuth.digest
+  badAuth.authority.importedActivation = true
+  badAuth.digest = learningDigest(badAuth)
+  assert.equal(verifyLearningExportBundle(badAuth).ok, false)
+
+  // Forged agent-actor activation without a decision (even with valid digests) fails closed
+  const forged = structuredClone(exportA1)
+  const forgedActor = { id: 'assistant', kind: 'agent' }
+  const forgedReq = {
+    requestId: 'req-forged',
+    expectedRevision: 1,
+    operation: 'activate',
+    input: { id: 'act-1', lessonId: 'l-missing', lessonDigest: 'sha256:' + 'a'.repeat(64), decisionId: 'd-missing', harnessId: 'local' },
+  }
+  const forgedRecord = {
+    schema: 'mnstry.atelier-learning-activation@v1',
+    id: 'act-1',
+    workspaceId: 'garden-ws',
+    revision: 2,
+    actor: forgedActor,
+    createdAt: new Date().toISOString(),
+    ...forgedReq.input,
+  }
+  forgedRecord.digest = learningDigest(forgedRecord)
+  const forgedEvent = {
+    schema: 'mnstry.atelier-learning-event@v1',
+    workspaceId: 'garden-ws',
+    id: 'event:2',
+    revision: 2,
+    previousDigest: exportA1.history[0].digest,
+    requestDigest: learningDigest({ request: forgedReq, actor: forgedActor }),
+    request: forgedReq,
+    actor: forgedActor,
+    createdAt: forgedRecord.createdAt,
+    record: forgedRecord,
+  }
+  forgedEvent.digest = learningDigest(forgedEvent)
+  forged.history.push(forgedEvent)
+  forged.revision = 2
+  delete forged.digest
+  forged.digest = learningDigest(forged)
+  assert.equal(verifyLearningExportBundle(forged).ok, false)
+
+  // Identical exports are in-sync
+  const inSync = planLearningJournalSync({ localExport: exportA1, remoteExport: exportA1 })
+  assert.equal(inSync.status, 'in-sync')
+  assert.equal(inSync.commonRevision, 1)
+  assert.equal(inSync.authority.autoActivateRemoteLessons, false)
+
+  // Empty remote -> fast-forward-remote
+  const exportB0 = storeB.export()
+  const ffRemote = planLearningJournalSync({ localExport: exportA1, remoteExport: exportB0 })
+  assert.equal(ffRemote.status, 'fast-forward-remote')
+  assert.equal(ffRemote.commonRevision, 0)
+  assert.equal(ffRemote.localOnlyEvents.length, 1)
+
+  // Independent event on B -> diverged
+  storeB.execute(
+    {
+      requestId: 'req-b1',
+      expectedRevision: 0,
+      operation: 'capture',
+      input: {
+        id: 'obs-b1',
+        signal: 'user-correction',
+        text: 'List calibration dates before storage bin numbers.',
+        interpretation: 'explicit',
+        scope: { project: 'invented-garden', activity: 'weekly-review' },
+        source: { ref: 'logs/review-2.md', digest: null },
+      },
+    },
+    { actor },
+  )
+  const exportB1 = storeB.export()
+  const diverged = planLearningJournalSync({ localExport: exportA1, remoteExport: exportB1 })
+  assert.equal(diverged.status, 'diverged')
+  assert.equal(diverged.commonRevision, 0)
+  assert.equal(diverged.localOnlyEvents.length, 1)
+  assert.equal(diverged.remoteOnlyEvents.length, 1)
+})

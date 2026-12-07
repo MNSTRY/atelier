@@ -43,7 +43,7 @@ else try {
     'project-config',
     'repo-path',
     'plan',
-    ...(command === 'context' ? ['question', 'mode', 'max-bytes'] : []),
+    ...(command === 'context' ? ['question', 'mode', 'max-bytes', 'origins'] : []),
     ...(command === 'check' ? ['constraints'] : []),
   ])
   if (Object.keys(args).some((key) => !allowed.has(key)))
@@ -145,6 +145,20 @@ else try {
                 args['max-bytes'] === undefined
                   ? plan.budget.maxContextBytes
                   : Number(args['max-bytes']),
+              ...(args.origins !== undefined
+                ? {
+                    origins: (() => {
+                      if (typeof args.origins !== 'string' || !args.origins.trim()) {
+                        throw new Error('origins must be a comma-separated list of valid source origins')
+                      }
+                      const parts = args.origins.split(',').map((entry) => entry.trim())
+                      if (parts.some((entry) => !entry)) {
+                        throw new Error('origins must not contain empty entries')
+                      }
+                      return parts
+                    })(),
+                  }
+                : {}),
             })
       // A bound constraints document labels this output and never blocks it
       // (RFC-0001 decision 2). The label goes to stderr: the context packet

@@ -34,7 +34,13 @@ native numbering, review and supersession process; never invent an approval.
 
 For an accepted reusable lesson, use `atelier learn`: capture the actual evidence,
 propose scoped meaning and exceptions, record the real disposition, then activate
-an exact version for its intended harness. Capability-event metadata may enter
+an exact version for its intended harness. Distinguish why a correction was made
+before proposing a reusable rule: a factual error belongs to the specific claim
+and source revision, an audience or privacy boundary governs clearance rather
+than style, and an editorial preference requires an explicit workflow scope and
+exceptions. Agreement among multiple agents adds no authority to a claim about
+human intent; trace every claim to its accountable source or decision.
+Capability-event metadata may enter
 through `capabilityEventToLearningInput`; it is not a user quotation or causal
 proof. Never relabel a failed tool as deficient user ability.
 

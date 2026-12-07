@@ -12,6 +12,8 @@ export const SOURCE_SIDECAR_SCHEMA = 'mnstry.source-sidecar@v1'
 
 export const DOC_EXTENSIONS = new Set(['.md', '.html', '.pdf', '.docx'])
 export const VALID_RELATION_TYPES = new Set(['related', 'supports', 'supersedes', 'implements', 'depends_on', 'evidences', 'contradicts', 'belongs_to'])
+export const JUDGMENT_RELATION_TYPES = new Set(['evidences', 'contradicts', 'supersedes'])
+export const VALID_SOURCE_ORIGINS = new Set(['human-authored', 'collected-reference', 'machine-summary', 'machine-metadata', 'human-decision', 'unknown'])
 export const VALID_STATUSES = new Set(['active', 'draft', 'archived', 'template'])
 export const VALID_KG_TYPES = new Set(['document', 'artifact', 'evidence', 'source', 'index', 'contract', 'guide', 'runbook', 'policy', 'report', 'prototype', 'research', 'decision', 'map', 'manifest', 'html', 'pdf', 'docx'])
 export const VALID_SIDECAR_KG_TYPES = new Set(['html', 'pdf', 'docx', 'artifact', 'evidence', 'source', 'prototype', 'research', 'report', 'manifest'])
@@ -689,6 +691,8 @@ export function nodeForFile(repoName, repoRoot, coverage, file, repoAccessConfig
   const lifecycle = asString(kg.lifecycle, inferredLifecycle)
   const status = asString(kg.status, inferredStatus)
   const audience = classification === 'unclassified' ? 'private' : asString(kg.audience, '')
+  const hasExplicitOrigin = Object.hasOwn(kg, 'origin')
+  const origin = hasExplicitOrigin ? asString(kg.origin, '') : undefined
   const frontmatterHasLegacyVisibility = Object.hasOwn(kg, 'visibility')
   const type = asString(kg.type, file.ext === '.md' ? 'document' : file.ext.slice(1))
   const id = asString(kg.id, fallbackId(repoName, file.rel, file.ext))
@@ -709,6 +713,7 @@ export function nodeForFile(repoName, repoRoot, coverage, file, repoAccessConfig
     lifecycle,
     status,
     audience,
+    ...(hasExplicitOrigin ? { origin } : {}),
     classification,
     ...(classificationReason ? { classificationReason } : {}),
     ...(frontmatterHasLegacyVisibility ? { frontmatterHasLegacyVisibility: true } : {}),
@@ -1221,6 +1226,47 @@ export function uniqueEdges(edges) {
   return result
 }
 
+export function resolveNodeOrigin(node) {
+  return typeof node?.origin === 'string' && VALID_SOURCE_ORIGINS.has(node.origin) ? node.origin : 'unknown'
+}
+
+export function edgeLayer(edge) {
+  if (!edge || edge.declared !== true || edge.origin === 'ordinary-link') return 'structural'
+  const pred = edge.type ?? edge.predicate
+  if (pred === 'belongs_to' || pred === 'links_to') return 'structural'
+  return JUDGMENT_RELATION_TYPES.has(pred) ? 'judgment' : 'semantic'
+}
+
+export function summarizeDiagnostics(diagnostics = []) {
+  const groups = new Map()
+  for (const item of diagnostics) {
+    const rawSeverity = String(item?.severity ?? 'warning')
+    const severity = rawSeverity === 'blocking' ? 'error' : rawSeverity
+    const code = String(item?.code ?? item?.type ?? 'unknown')
+    const repo = String(item?.repo ?? item?.repoId ?? '')
+    const key = `${severity}\u0000${code}\u0000${repo}`
+    const existing = groups.get(key)
+    if (existing) {
+      existing.count += 1
+    } else {
+      groups.set(key, {
+        severity,
+        code,
+        ...(repo ? { repo } : {}),
+        count: 1,
+        sampleMessage: String(item?.message ?? item?.action ?? ''),
+      })
+    }
+  }
+  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+  return [...groups.values()].sort(
+    (a, b) =>
+      cmp(a.severity, b.severity) ||
+      cmp(a.code, b.code) ||
+      cmp(String(a.repo ?? ''), String(b.repo ?? '')),
+  )
+}
+
 export function graphDiagnostics(nodes) {
   const diagnostics = []
   for (const node of nodes) {
@@ -1313,6 +1359,9 @@ export function validateKnowledgeGraph(
     }
     if (!VALID_AUDIENCES.has(node.audience)) {
       errors.push(`${node.repo}/${node.path}: invalid or missing kg.audience "${node.audience ?? ''}"`)
+    }
+    if (node.origin !== undefined && !VALID_SOURCE_ORIGINS.has(node.origin)) {
+      errors.push(`${node.repo}/${node.path}: invalid kg.origin "${node.origin}"`)
     }
     if (!VALID_STATUSES.has(node.status)) errors.push(`${node.repo}/${node.path}: invalid kg.status "${node.status}"`)
     if (!VALID_KG_TYPES.has(node.kgType) && !allowedExtraKgTypes.has(node.kgType)) {
