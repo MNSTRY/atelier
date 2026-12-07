@@ -550,6 +550,86 @@ test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments wh
     'See [a](./guide(2026).md) and [b](./a(b(c)).md "Nested") and [c](./guide\\(1\\).md).\n'.slice(balanced[0].targetRange.start, balanced[0].targetRange.end),
     './guide(2026).md',
   )
+
+  // Sol R7 A7-2 & Opus A-N2: angle-bracket escapes (`\>`, `\\`) and reference destination unescaping with written targetRange
+  const angleEsc = 'See [a](<./missing\\>.md>) and [b](<./slash\\\\>).\n'
+  const angleEscLinks = scanMarkdownLinks(angleEsc)
+  assert.deepEqual(angleEscLinks.map((l) => l.href), ['./missing>.md', './slash\\'])
+  assert.equal(angleEsc.slice(angleEscLinks[0].targetRange.start, angleEscLinks[0].targetRange.end), './missing\\>.md')
+  const refEsc = 'See [a][r1] and [b][r2].\n\n[r1]: ./release\\(1\\).md\n[r2]: <./dir\\>one.md>\n'
+  const refEscLinks = scanMarkdownLinks(refEsc)
+  assert.deepEqual(refEscLinks.map((l) => l.href), ['./release(1).md', './dir>one.md'])
+  assert.equal(refEsc.slice(refEscLinks[0].targetRange.start, refEscLinks[0].targetRange.end), './release\\(1\\).md')
+  assert.equal(refEsc.slice(refEscLinks[1].targetRange.start, refEscLinks[1].targetRange.end), './dir\\>one.md')
+
+  // Sol R7 A7-3: outer inline and reference links wrapping inline image embeds (`[![a](img)](href)` / `[![a](img)][ref]`)
+  const nestedImg = scanMarkdownLinks('[![a](./logo.png)](./outer.md) and [see ![b](./icon.png) here](./wrapped.md) and [![c](./pic.png)][ref].\n\n[ref]: ./ref-outer.md\n')
+  assert.deepEqual(
+    nestedImg.map((l) => ({ href: l.href, embed: l.embed })),
+    [
+      { href: './outer.md', embed: false },
+      { href: './logo.png', embed: true },
+      { href: './wrapped.md', embed: false },
+      { href: './icon.png', embed: true },
+      { href: './pic.png', embed: true },
+      { href: './ref-outer.md', embed: false },
+    ],
+  )
+  // CommonMark forbids links inside links (non-embed inner link must not create an outer link)
+  const linkInLink = scanMarkdownLinks('[[inner](./in.md)](./not-outer.md)\n')
+  assert.deepEqual(linkInLink.map((l) => l.href), ['./in.md'])
+
+  // Sol R7 A7-N2: failed next-line reference definition does not swallow the following valid definition
+  const nextLineRollback = scanMarkdownLinks('[x][real]\n\n[not-a-def]:\n[real]: ./after-failed.md\n')
+  assert.deepEqual(nextLineRollback.map((l) => l.href), ['./after-failed.md'])
+})
+
+test('strict links enforce angle-escaped destinations, unescaped reference destinations, and outer links wrapping images (Sol R7 A7-2/A7-3)', (t) => {
+  const sample = makeSampleProject(t)
+  fs.writeFileSync(path.join(sample.dir, 'content/logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/release(1).md'),
+    `---
+title: Release 1
+summary: Target referenced via escaped parentheses.
+kg:
+  id: sample-workspace:release-1
+  type: guide
+  status: active
+  audience: private
+---
+
+# Release 1
+`,
+  )
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/escapes-and-badges.md'),
+    `---
+title: Escapes and Badges
+summary: Exercises angle-bracket escapes, escaped ref defs, and linked images.
+kg:
+  id: sample-workspace:escapes-and-badges
+  type: guide
+  status: active
+  audience: private
+---
+
+- [valid ref][rel]
+- [angle escape](<./missing\\>.md>)
+- [![logo](./logo.png)](./missing-badge-target.md)
+- [![logo ref](./logo.png)][missing-ref]
+
+[rel]: ./release\\(1\\).md
+[missing-ref]: ./missing-ref-badge.md
+`,
+  )
+  const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+  const errors = unresolvedLinkErrors(project)
+  assert.equal(errors.length, 3, `expected exactly 3 unresolved link errors, got:\n${errors.join('\n')}`)
+  assert.ok(errors.some((e) => e.includes('missing>.md')))
+  assert.ok(errors.some((e) => e.includes('missing-badge-target.md')))
+  assert.ok(errors.some((e) => e.includes('missing-ref-badge.md')))
+  assert.equal(errors.some((e) => e.includes('release(1).md') || e.includes('logo.png')), false)
 })
 
 test('strict links emit bounded link-exceeds-scanner-limit diagnostics for over-limit labels, destinations, balanced/titled variants, and titles while ignoring fragment-only typos (Sol R5/R6 A2/A3, Opus A-N1/A-N2)', (t) => {
@@ -575,8 +655,12 @@ kg:
 [ok](${overDest})
 [bt](${overBalancedTitled} "T")
 [b9k](${overBalanced9k})
-[ot](./missing.md "${overTitle}")
+[ot](./missing.md "${overTitle} [inside](./ignored-in-overlimit-title.md)")
 [spaced]( ./missing-spaced.md )
+
+[unclosed-title](./m.md "draft ${'x'.repeat(1100)})
+
+[unclosed-balanced](./(${'d'.repeat(5000)}).md
 
 [fragtypo](#intro section
 
@@ -589,8 +673,9 @@ Trailing prose (ok).
   const limitErrors = errors.filter((e) => e.includes('link-exceeds-scanner-limit'))
   const unresolvedErrors = errors.filter((e) => e.includes('link-target-unresolved'))
   assert.equal(limitErrors.length, 5, `expected 5 link-exceeds-scanner-limit errors, got:\n${errors.join('\n')}`)
-  assert.equal(unresolvedErrors.length, 1, `expected 1 unresolved error for leading-space link, got:\n${errors.join('\n')}`)
+  assert.equal(unresolvedErrors.length, 1, `expected 1 unresolved error for leading-space link (and none leaked from over-limit title), got:\n${errors.join('\n')}`)
   assert.ok(unresolvedErrors[0].includes('missing-spaced.md'))
+  assert.equal(errors.some((e) => e.includes('ignored-in-overlimit-title.md')), false)
 })
 
 test('scanMarkdownLinks stays fast and stack-safe across plain prose, dense single-paragraph 1MB code spans, adversarial shapes, and 200k links', () => {
@@ -610,6 +695,10 @@ test('scanMarkdownLinks stays fast and stack-safe across plain prose, dense sing
   const plainProseParagraphs = measure('Ordinary paragraph without code spans.\n\n'.repeat(40_000))
   // Shape 2b (Sol R5 A4 / Opus A-P2-1 / D-N1): 1MB dense inline code spans inside ONE paragraph (zero blank lines)
   const denseSingleParaCode = measure('`a` '.repeat(262_144))
+  // Shape 2c (Sol R7 P1 A7-1 / Opus A-P2): 20,000 tilde-fenced blocks without backticks, with backticks inside fences, and with a trailing backtick
+  const tildeFencedNoBackticks = measure('x [a](b.md)\n~~~\ncode\n~~~\n'.repeat(20_000))
+  const tildeFencedInnerBackticks = measure('x [a](b.md)\n~~~\n`code`\n~~~\n'.repeat(20_000))
+  const tildeFencedTrailingBacktick = measure('x [a](b.md)\n~~~\ncode\n~~~\n'.repeat(20_000) + '`end`\n')
   // Shape 3: 40,000 wikilinks plus a reference definition
   const manyWikilinks = measure('[[note]] '.repeat(40_000) + def)
   // Shape 4 (Sol P1 A1): malformed angle-bracket reference definitions missing `>`
@@ -628,6 +717,9 @@ test('scanMarkdownLinks stays fast and stack-safe across plain prose, dense sing
   assert.equal(codeParagraphs.count, 0)
   assert.equal(plainProseParagraphs.count, 0)
   assert.equal(denseSingleParaCode.count, 0)
+  assert.equal(tildeFencedNoBackticks.count, 20_000)
+  assert.equal(tildeFencedInnerBackticks.count, 20_000)
+  assert.equal(tildeFencedTrailingBacktick.count, 20_000)
   assert.equal(manyWikilinks.count, 40_000)
   assert.equal(unclosedAngles.count, 0)
   assert.equal(unclosedDest.count, 0)
@@ -641,6 +733,9 @@ test('scanMarkdownLinks stays fast and stack-safe across plain prose, dense sing
   assert.ok(codeParagraphs.elapsedMs < 2000, `code-span paragraphs too slow: ${codeParagraphs.elapsedMs}ms`)
   assert.ok(plainProseParagraphs.elapsedMs < 1000, `40k backtick-free paragraphs too slow: ${plainProseParagraphs.elapsedMs}ms`)
   assert.ok(denseSingleParaCode.elapsedMs < 2000, `1MB single-paragraph dense code spans too slow: ${denseSingleParaCode.elapsedMs}ms`)
+  assert.ok(tildeFencedNoBackticks.elapsedMs < 1500, `20k backtick-free tilde-fenced blocks too slow: ${tildeFencedNoBackticks.elapsedMs}ms`)
+  assert.ok(tildeFencedInnerBackticks.elapsedMs < 1500, `20k tilde-fenced blocks with inner backticks too slow: ${tildeFencedInnerBackticks.elapsedMs}ms`)
+  assert.ok(tildeFencedTrailingBacktick.elapsedMs < 1500, `20k tilde-fenced blocks with trailing backtick too slow: ${tildeFencedTrailingBacktick.elapsedMs}ms`)
   assert.ok(manyWikilinks.elapsedMs < 2000, `40k wikilinks + def too slow: ${manyWikilinks.elapsedMs}ms`)
   assert.ok(unclosedAngles.elapsedMs < 1500, `malformed angle-defs too slow: ${unclosedAngles.elapsedMs}ms`)
   assert.ok(unclosedDest.elapsedMs < 1000, `unclosed inline dest too slow: ${unclosedDest.elapsedMs}ms`)
