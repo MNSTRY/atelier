@@ -904,41 +904,6 @@ function decodeAndSplitDest(rawTarget) {
   return { href: decodedHref, fragment: '', rawHrefLength: rawTarget.length }
 }
 
-// Validate a standalone CommonMark link title (`"..."`, `'...'`, or `(...)`)
-// starting at `from` and followed solely by horizontal whitespace until end of line.
-function isStandaloneTitleToLineEnd(line, from) {
-  if (from >= line.length) return false
-  const open = line[from]
-  const close = open === '"' ? '"' : open === "'" ? "'" : open === '(' ? ')' : null
-  if (!close) return false
-  let i = from + 1
-  while (i < line.length) {
-    const ch = line[i]
-    if (ch === '\\' && i + 1 < line.length) {
-      i += 2
-      continue
-    }
-    if (open === '(' && ch === '(') return false
-    if (ch === close) {
-      i += 1
-      while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1
-      return i === line.length
-    }
-    i += 1
-  }
-  return false
-}
-
-// Validate optional CommonMark link title after a reference destination (`"..."`,
-// `'...'`, or `(...)`) followed solely by horizontal whitespace until end of line.
-function hasOnlyOptionalTitleToLineEnd(line, from) {
-  let i = from
-  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1
-  if (i === line.length) return true
-  if (i === from) return false
-  return isStandaloneTitleToLineEnd(line, i)
-}
-
 // Parse optional inline Markdown link whitespace + CommonMark title (`"..."`,
 // `'...'`, or `(...)`) starting at `from` and ending at the link's closing `)`.
 // Returns `{ closeParen, titleOverLimit, sawTitleOpener }`. Only flags
@@ -1173,24 +1138,6 @@ function isHtmlAttrNameChar(code) {
   return isHtmlAttrNameStart(code) || isAsciiDigit(code) || code === 0x2e || code === 0x2d // . -
 }
 
-function measureLeadingIndent(text, start, end) {
-  let pos = start
-  let col = 0
-  while (pos < end) {
-    const ch = text[pos]
-    if (ch === ' ') {
-      col += 1
-      pos += 1
-    } else if (ch === '\t') {
-      col += 4 - (col % 4)
-      pos += 1
-    } else {
-      break
-    }
-  }
-  return { col, pos, blank: pos >= end }
-}
-
 // GFM §4.10 table row cell counter: trims surrounding horizontal whitespace,
 // strips optional leading/trailing unescaped pipes, and counts unescaped inner `|`.
 // Per GFM / cmark-gfm / markdown-it, any `|` immediately preceded by `\` (even `\\|`)
@@ -1271,13 +1218,72 @@ function isFenceCloserAt(lineSlice, relCol, relPos, fence) {
   return end === lineSlice.length
 }
 
-// CommonMark §5.2 / §5.3 list item marker detector at `relCol <= 3` (caller
-// checks `THEMATIC_BREAK_RE` first so `- - -` / `* * *` are never list items).
+// CommonMark §2.2 / §5.2 tab-aware cursor helpers for Phase 1 block structure.
+// A line cursor tracks `{ pos, col, virtualSpaces }` where `pos` is the UTF-16 index
+// inside `line`, `col` is the physical column, and `virtualSpaces` holds unconsumed
+// spaces remaining from a tab split across a container boundary.
+function peekLineIndent(line, cur) {
+  let indent = cur.virtualSpaces
+  let c = cur.col + cur.virtualSpaces
+  let p = cur.pos
+  while (p < line.length) {
+    const ch = line[p]
+    if (ch === ' ') {
+      indent += 1
+      c += 1
+      p += 1
+    } else if (ch === '\t') {
+      const w = 4 - (c % 4)
+      indent += w
+      c += w
+      p += 1
+    } else {
+      break
+    }
+  }
+  return { indent, nextPos: p, nextCol: c, blank: p >= line.length }
+}
+
+function advanceLineSpaces(line, cur, maxCount) {
+  let rem = maxCount
+  if (cur.virtualSpaces > 0) {
+    const take = Math.min(cur.virtualSpaces, rem)
+    cur.col += take
+    cur.virtualSpaces -= take
+    rem -= take
+  }
+  while (rem > 0 && cur.pos < line.length) {
+    const ch = line[cur.pos]
+    if (ch === ' ') {
+      cur.pos += 1
+      cur.col += 1
+      rem -= 1
+    } else if (ch === '\t') {
+      const w = 4 - (cur.col % 4)
+      if (w <= rem) {
+        cur.pos += 1
+        cur.col += w
+        rem -= w
+      } else {
+        cur.pos += 1
+        cur.col += rem
+        cur.virtualSpaces = w - rem
+        rem = 0
+      }
+    } else {
+      break
+    }
+  }
+}
+
+// CommonMark §5.2 / §5.3 list item marker detector at `p.indent <= 3` (caller
+// checks thematic breaks first so `- - -` / `* * *` are never list items).
 // When `interruptingParagraph` is true, enforces CommonMark §5.3: only non-empty
 // bullet items or ordered items with start number 1 (including `01.`, `001)`) can
-// interrupt a paragraph. Returns `{ contentCol, restPos, restCol, isEmpty }` or null.
-function matchListMarkerAt(lineSlice, baseCol, relCol, pos, interruptingParagraph = false) {
-  if (relCol > 3 || pos >= lineSlice.length) return null
+// interrupt a paragraph.
+function matchListMarkerAt(lineSlice, p, interruptingParagraph = false) {
+  if (p.indent > 3 || p.nextPos >= lineSlice.length) return null
+  const pos = p.nextPos
   const ch = lineSlice[pos]
   let afterMarker = -1
   let markerWidth = 0
@@ -1298,8 +1304,9 @@ function matchListMarkerAt(lineSlice, baseCol, relCol, pos, interruptingParagrap
   if (afterMarker < lineSlice.length && lineSlice[afterMarker] !== ' ' && lineSlice[afterMarker] !== '\t') {
     return null
   }
+  const afterCol = p.nextCol + markerWidth
   let wsPos = afterMarker
-  let col = baseCol + relCol + markerWidth
+  let col = afterCol
   while (wsPos < lineSlice.length) {
     if (lineSlice[wsPos] === ' ') {
       col += 1
@@ -1316,168 +1323,10 @@ function matchListMarkerAt(lineSlice, baseCol, relCol, pos, interruptingParagrap
     if (isEmpty) return null
     if (orderedDigits !== null && Number(orderedDigits) !== 1) return null
   }
-  const gap = col - (baseCol + relCol + markerWidth)
-  const contentCol = isEmpty || gap > 4 ? baseCol + relCol + markerWidth + 1 : col
-  return { contentCol, restPos: wsPos, restCol: col, isEmpty }
-}
-
-// Iteratively classify whether a block-quote line starting at `(startPos, startCol)`
-// opens (or continues) a paragraph that could receive lazy continuation lines, vs a
-// non-paragraph block (empty quote, ATX/Setext heading, thematic break, indented code,
-// fence, or HTML block 1–7). Preserves physical tab columns through `>` markers and
-// nested list markers with zero recursion depth limit (CommonMark §2.2 / §5.1).
-// Single-line CommonMark §4.7 link-reference-definition syntax check used for
-// block-quote container classification (`> [other]: ./other.md` does not open a
-// paragraph, while `> quote\n> [other]: ./other.md` remains paragraph continuation).
-function isSingleLineRefDefAt(line, pos) {
-  if (pos >= line.length || line[pos] !== '[') return false
-  const labelStart = pos + 1
-  let closeBracket = -1
-  for (let i = labelStart; i < line.length; i += 1) {
-    const c = line[i]
-    if (c === '\\' && i + 1 < line.length) {
-      i += 1
-      continue
-    }
-    if (c === '[') return false
-    if (c === ']') {
-      closeBracket = i
-      break
-    }
-  }
-  if (closeBracket === -1 || closeBracket + 1 >= line.length || line[closeBracket + 1] !== ':') return false
-  const labelLen = closeBracket - labelStart
-  if (labelLen === 0) return false
-  if (labelLen <= MAX_LINK_LABEL_LEN) {
-    const rawLabel = line.slice(labelStart, closeBracket)
-    if (!rawLabel.trim() || rawLabel.trimStart().startsWith('^')) return false
-  } else if (line[labelStart] === '^') {
-    return false
-  }
-  let dest = closeBracket + 2
-  while (dest < line.length && (line[dest] === ' ' || line[dest] === '\t')) dest += 1
-  if (dest >= line.length) return false
-  let afterDest = dest
-  if (line[dest] === '<') {
-    let closeAngle = -1
-    for (let i = dest + 1; i < line.length; i += 1) {
-      const c = line[i]
-      if (c === '\\' && i + 1 < line.length && isAsciiPunctuation(line.charCodeAt(i + 1))) {
-        i += 1
-        continue
-      }
-      if (c === '<') return false
-      if (c === '>') {
-        closeAngle = i
-        break
-      }
-    }
-    if (closeAngle === -1 || closeAngle === dest + 1) return false
-    afterDest = closeAngle + 1
-  } else {
-    let end = dest
-    let parenDepth = 0
-    while (end < line.length) {
-      const c = line[end]
-      if (c === '\\' && end + 1 < line.length && isAsciiPunctuation(line.charCodeAt(end + 1))) {
-        end += 2
-        continue
-      }
-      const code = c.charCodeAt(0)
-      if (c === ' ' || c === '\t' || code < 0x20 || c === '<' || c === '>') break
-      if (c === '(') parenDepth += 1
-      else if (c === ')') {
-        if (parenDepth === 0) return false
-        parenDepth -= 1
-      }
-      end += 1
-    }
-    if (parenDepth !== 0 || end === dest) return false
-    if (end < line.length && line[end] !== ' ' && line[end] !== '\t') return false
-    afterDest = end
-  }
-  return hasOnlyOptionalTitleToLineEnd(line, afterDest)
-}
-
-function blockQuoteLineOpensParagraph(lineSlice, startPos, startCol, prevInQuotePara = false, isThematicBreakAt = null) {
-  let pos = startPos
-  let col = startCol
-  let virtualSpaces = 0
-  let curPrevInPara = prevInQuotePara
-  const checkThematicBreak = isThematicBreakAt ?? createLineThematicBreakChecker(lineSlice)
-
-  while (true) {
-    // Advance past one `>` marker at `(pos, col)` and optional single space (or 1 space from a tab).
-    pos += 1
-    col += 1
-    virtualSpaces = 0
-    if (pos < lineSlice.length) {
-      if (lineSlice[pos] === ' ') {
-        pos += 1
-        col += 1
-      } else if (lineSlice[pos] === '\t') {
-        const tabWidth = 4 - (col % 4)
-        pos += 1
-        col += 1
-        virtualSpaces = tabWidth - 1
-      }
-    }
-
-    // Measure leading indentation inside this container (starting from virtualSpaces).
-    while (true) {
-      let indent = virtualSpaces
-      let curCol = col + virtualSpaces
-      virtualSpaces = 0
-      while (pos < lineSlice.length) {
-        const c = lineSlice[pos]
-        if (c === ' ') {
-          indent += 1
-          curCol += 1
-          pos += 1
-        } else if (c === '\t') {
-          const w = 4 - (curCol % 4)
-          indent += w
-          curCol += w
-          pos += 1
-        } else {
-          break
-        }
-      }
-      if (pos >= lineSlice.length) return false
-      if (indent >= 4) return curPrevInPara
-
-      const ch = lineSlice[pos]
-      if (ch === '>') {
-        col = curCol
-        break // outer loop consumes the nested `>`
-      }
-      if (matchFenceOpenerAt(lineSlice, indent, pos)) return false
-      if (ch === '#' && isAtxHeadingAt(lineSlice, pos)) return false
-      if ((ch === '*' || ch === '-' || ch === '_') && checkThematicBreak(pos)) return false
-      if (curPrevInPara && (ch === '=' || ch === '-') && isSetextUnderlineAt(lineSlice, pos)) return false
-      if (ch === '<') {
-        if (
-          matchHtmlBlock1To5EndPredicate(lineSlice, pos) !== null ||
-          matchHtmlBlockType6Or7(lineSlice, pos, !curPrevInPara) > 0
-        ) {
-          return false
-        }
-      }
-      if (!curPrevInPara && ch === '[' && isSingleLineRefDefAt(lineSlice, pos)) {
-        return false
-      }
-      const nestedList = matchListMarkerAt(lineSlice, curCol - indent, indent, pos, curPrevInPara)
-      if (nestedList) {
-        if (nestedList.isEmpty) return false
-        pos = nestedList.restPos
-        col = nestedList.contentCol
-        virtualSpaces = nestedList.restCol - nestedList.contentCol
-        curPrevInPara = false
-        continue // inner loop classifies content inside the nested list item
-      }
-      return true
-    }
-  }
+  const gap = col - afterCol
+  const spacesAfterMarker = isEmpty || gap > 4 ? 1 : gap
+  const padding = p.indent + markerWidth + spacesAfterMarker
+  return { afterMarker, afterCol, spacesAfterMarker, padding, isEmpty }
 }
 
 // CommonMark §4.6 HTML block types 1–5 (can interrupt a paragraph and end on
@@ -1604,520 +1453,146 @@ function matchHtmlBlockType6Or7(lineSlice, pos, allowType7) {
   return 0
 }
 
-// Unified single-pass CommonMark/GFM flat block-level structure and link reference
-// definition scanner from `bodyStart` to EOF. Shared by `unclosedFenceAtEnd`,
-// `unscannedRegions`, and `scanMarkdownLinksDetailed` so fenced code blocks,
-// HTML block types 1–7, list-item outdent closing (CommonMark §5.2), paragraph-
-// interrupting list rules (§5.3), GFM table cell-count & termination rules,
-// Setext paragraph eligibility, and link reference definitions share ONE exact
-// state machine with zero pass divergence.
-function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
-  const fenceRanges = []
-  const htmlRanges = []
-  const refDefs = new Map()
-  const defRanges = []
-  let fence = null
-  let htmlBlock = null
-  const listStack = []
-  let canStartDef = true
-  let inParagraph = false
-  let prevParaLine = ''
-  let inLazyContainerPara = false
-  let inBlockQuotePara = false
-  let blockQuoteBaseCol = -1
-  let inTable = false
-  let offset = bodyStart
-
-  const popListsAbove = (col) => {
-    let popped = false
-    while (listStack.length > 0 && listStack[listStack.length - 1].col > col) {
-      listStack.pop()
-      popped = true
-    }
-    return popped
-  }
-  const popEmptyLists = () => {
-    while (listStack.length > 0 && listStack[listStack.length - 1].empty) {
-      listStack.pop()
-    }
-  }
-  const owningListIndex = (col) => {
-    let lo = 0
-    let hi = listStack.length - 1
-    let best = -1
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1
-      if (listStack[mid].col <= col) {
-        best = mid
-        lo = mid + 1
-      } else {
-        hi = mid - 1
-      }
-    }
-    return best
-  }
-  const markListsNonEmptyFrom = (idx) => {
-    for (let i = idx; i >= 0 && listStack[i].empty; i -= 1) {
-      listStack[i].empty = false
-    }
-  }
-
-  while (offset < text.length) {
-    const lineStart = offset
-    const eol = text.indexOf('\n', lineStart)
-    const nextOffset = eol === -1 ? text.length : eol + 1
-    const rawLineEnd = eol === -1 ? text.length : (text[eol - 1] === '\r' ? eol - 1 : eol)
-    const lineSlice = text.slice(lineStart, rawLineEnd)
-    offset = nextOffset
-
-    const lead = measureLeadingIndent(text, lineStart, rawLineEnd)
-
-    if (fence) {
-      if (fence.minIndent > 0 && !lead.blank && lead.col < fence.minIndent) {
-        fenceRanges.push([fence.start, lineStart])
-        fence = null
-        popListsAbove(lead.col)
-        canStartDef = true
-        inParagraph = false
-        prevParaLine = ''
-        inLazyContainerPara = false
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-        inTable = false
-      } else {
-        const closeRelCol = lead.col - fence.minIndent
-        if (
-          !lead.blank &&
-          closeRelCol >= 0 &&
-          isFenceCloserAt(lineSlice, closeRelCol, lead.pos - lineStart, fence)
-        ) {
-          fenceRanges.push([fence.start, nextOffset])
-          if (fence.minIndent === 0) listStack.length = 0
-          fence = null
-          canStartDef = true
-          inParagraph = false
-          prevParaLine = ''
-          inLazyContainerPara = false
-          inBlockQuotePara = false
-          blockQuoteBaseCol = -1
-          inTable = false
-        }
+// Parse a CommonMark §4.7 title (`"..."`, `'...'`, or `(...)`) starting at
+// `(startLineIdx, startPos)` within a paragraph's non-blank `lines` array,
+// allowing the title to span multiple lines within the same paragraph and
+// requiring only horizontal whitespace after the closing delimiter to end of line.
+// Returns `{ endLineIdx, endPos }` or `null`.
+function parseRefDefTitleAcrossLines(text, lines, startLineIdx, startPos) {
+  const firstLine = lines[startLineIdx]
+  if (startPos >= firstLine.rawEnd) return null
+  const open = text[startPos]
+  const close = open === '"' ? '"' : open === "'" ? "'" : open === '(' ? ')' : null
+  if (!close) return null
+  let lineIdx = startLineIdx
+  let pos = startPos + 1
+  while (lineIdx < lines.length) {
+    const lineEnd = lines[lineIdx].rawEnd
+    while (pos < lineEnd) {
+      const ch = text[pos]
+      if (ch === '\\' && pos + 1 < lineEnd && isAsciiPunctuation(text.charCodeAt(pos + 1))) {
+        pos += 2
         continue
       }
+      if (open === '(' && ch === '(') return null
+      if (ch === close) {
+        let tail = pos + 1
+        while (tail < lineEnd && (text[tail] === ' ' || text[tail] === '\t')) tail += 1
+        return tail === lineEnd ? { endLineIdx: lineIdx, endPos: lineEnd } : null
+      }
+      pos += 1
     }
+    lineIdx += 1
+    if (lineIdx < lines.length) pos = lines[lineIdx].rawStart
+  }
+  return null
+}
 
-    if (htmlBlock) {
-      if (htmlBlock.minIndent > 0 && !lead.blank && lead.col < htmlBlock.minIndent) {
-        htmlRanges.push([htmlBlock.start, lineStart])
-        htmlBlock = null
-        popListsAbove(lead.col)
-        canStartDef = true
-        inParagraph = false
-        prevParaLine = ''
-        inLazyContainerPara = false
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-        inTable = false
-      } else if (htmlBlock.kind === '6-7') {
-        if (lead.blank) {
-          htmlRanges.push([htmlBlock.start, lineStart])
-          htmlBlock = null
-          popEmptyLists()
-          canStartDef = true
-          inParagraph = false
-          prevParaLine = ''
-          inLazyContainerPara = false
-          inBlockQuotePara = false
-          blockQuoteBaseCol = -1
-          inTable = false
-        }
-        continue
-      } else {
-        if (htmlBlock.endCheck(lineSlice)) {
-          htmlRanges.push([htmlBlock.start, nextOffset])
-          htmlBlock = null
-          canStartDef = true
-          inParagraph = false
-          prevParaLine = ''
-          inLazyContainerPara = false
-          inBlockQuotePara = false
-          blockQuoteBaseCol = -1
-          inTable = false
-        }
-        continue
-      }
-    }
+// Strip all leading CommonMark §4.7 link reference definitions from the front of
+// a paragraph's `lines` buffer (in place). Root definitions emit into `refDefs`,
+// `defRanges`, and `limitViolations` (preserving strict-mode limit diagnostics);
+// container definitions participate in block-boundary classification and CommonMark
+// label precedence (`seenRefKeys`) while keeping container targets excluded from
+// `refDefs`. Returns the number of lines remaining in `lines`.
+function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, defRanges, limitViolations) {
+  let idx = 0
+  while (idx < lines.length) {
+    const first = lines[idx]
+    if ((idx === 0 && first.indent > 3) || first.rawStart >= first.rawEnd || text[first.rawStart] !== '[') break
 
-    if (lead.blank) {
-      // CommonMark §5.2: an empty list item cannot begin with more than one blank line.
-      popEmptyLists()
-      canStartDef = true
-      inParagraph = false
-      prevParaLine = ''
-      inLazyContainerPara = false
-      inBlockQuotePara = false
-      blockQuoteBaseCol = -1
-      inTable = false
-      continue
-    }
-
-    if (!inLazyContainerPara) {
-      const popped = popListsAbove(lead.col)
-      if (popped && listStack.length === 0) canStartDef = true
-    }
-    let curCol = lead.col
-    let curRelPos = lead.pos - lineStart
-    let curBaseIdx = owningListIndex(curCol)
-    let curBaseCol = curBaseIdx >= 0 ? listStack[curBaseIdx].col : 0
-    if (curBaseIdx >= 0) markListsNonEmptyFrom(curBaseIdx)
-    let sameLineAfterList = false
-    let continueLine = false
-    let checkThematicBreak = null
-    const isThematicBreakAt = (pos) => {
-      if (!checkThematicBreak) checkThematicBreak = createLineThematicBreakChecker(lineSlice)
-      return checkThematicBreak(pos)
-    }
-
-    while (true) {
-      const relCol = curCol - curBaseCol
-
-      // 4+ columns relative to owning block (root or active list item): indented code
-      // when not in an open paragraph (including terminating an active GFM table per
-      // GFM §4.10), or indented continuation when inside an open paragraph.
-      if (relCol >= 4) {
-        if (inTable && curBaseCol === 0) {
-          inTable = false
-          canStartDef = true
-          inParagraph = false
-          prevParaLine = ''
-          inLazyContainerPara = false
-          inBlockQuotePara = false
-          blockQuoteBaseCol = -1
-        } else if (canStartDef && curBaseCol === 0) {
-          inParagraph = false
-          prevParaLine = ''
-        } else if (inParagraph) {
-          prevParaLine = lineSlice
-        }
-        continueLine = true
-        break
-      }
-
-      const p = lineStart + curRelPos
-
-      const fenceOpen = matchFenceOpenerAt(lineSlice, relCol, curRelPos)
-      if (fenceOpen) {
-        popListsAbove(curCol)
-        fence = { ...fenceOpen, indent: curCol, start: sameLineAfterList ? p : lineStart, minIndent: curBaseCol }
-        canStartDef = false
-        inParagraph = false
-        prevParaLine = ''
-        inLazyContainerPara = false
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-        inTable = false
-        continueLine = true
-        break
-      }
-
-      const ch = text[p]
-      if (ch === '#' && isAtxHeadingAt(lineSlice, curRelPos)) {
-        popListsAbove(curCol)
-        canStartDef = curBaseCol === 0
-        inParagraph = false
-        prevParaLine = ''
-        inLazyContainerPara = false
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-        inTable = false
-        continueLine = true
-        break
-      }
-      if ((ch === '*' || ch === '-' || ch === '_') && isThematicBreakAt(curRelPos)) {
-        popListsAbove(curCol)
-        canStartDef = curBaseCol === 0
-        inParagraph = false
-        prevParaLine = ''
-        inLazyContainerPara = false
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-        inTable = false
-        continueLine = true
-        break
-      }
-      if (
-        !sameLineAfterList &&
-        (ch === '=' || ch === '-') &&
-        ((curBaseCol === 0 && inParagraph) ||
-          (curBaseCol > 0 && inLazyContainerPara && !inBlockQuotePara && curBaseIdx === listStack.length - 1)) &&
-        isSetextUnderlineAt(lineSlice, curRelPos)
-      ) {
-        popListsAbove(curCol)
-        canStartDef = curBaseCol === 0
-        inParagraph = false
-        prevParaLine = ''
-        inLazyContainerPara = false
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-        inTable = false
-        continueLine = true
-        break
-      }
-
-      if (ch === '<') {
-        const endCheck = matchHtmlBlock1To5EndPredicate(lineSlice, curRelPos)
-        if (endCheck) {
-          popListsAbove(curCol)
-          const htmlLineSlice = sameLineAfterList ? lineSlice.slice(curRelPos) : lineSlice
-          if (endCheck(htmlLineSlice)) {
-            htmlRanges.push([sameLineAfterList ? p : lineStart, nextOffset])
-            canStartDef = curBaseCol === 0
-          } else {
-            htmlBlock = { kind: '1-5', start: sameLineAfterList ? p : lineStart, endCheck, minIndent: curBaseCol }
-            canStartDef = false
-          }
-          inParagraph = false
-          prevParaLine = ''
-          inLazyContainerPara = false
-          inBlockQuotePara = false
-          blockQuoteBaseCol = -1
-          inTable = false
-          continueLine = true
-          break
-        }
-        // CommonMark §4.6 / GFM §4.10: type 7 HTML cannot interrupt an open paragraph
-        // (top-level or lazy container paragraph, matching CommonMark.js & markdown-it),
-        // but CAN start after a GFM table or non-paragraph container (`>`, `> # h`, `> ---`, `-`).
-        const allowType7 = !inParagraph && !inLazyContainerPara
-        const htmlKind = matchHtmlBlockType6Or7(lineSlice, curRelPos, allowType7)
-        if (htmlKind > 0) {
-          popListsAbove(curCol)
-          htmlBlock = { kind: '6-7', start: sameLineAfterList ? p : lineStart, endCheck: null, minIndent: curBaseCol }
-          canStartDef = false
-          inParagraph = false
-          prevParaLine = ''
-          inLazyContainerPara = false
-          inBlockQuotePara = false
-          blockQuoteBaseCol = -1
-          inTable = false
-          continueLine = true
-          break
-        }
-      }
-
-      if (!sameLineAfterList && curBaseCol === 0 && inParagraph && prevParaLine.trim().length > 0) {
-        const delimCells = parseGfmTableDelimiterCellCount(lineSlice, curRelPos)
-        if (delimCells > 0 && countGfmTableCells(prevParaLine) === delimCells) {
-          inTable = true
-          inParagraph = false
-          prevParaLine = ''
-          canStartDef = false
-          listStack.length = 0
-          continueLine = true
-          break
-        }
-      }
-
-      if (ch === '>') {
-        const poppedList = popListsAbove(curCol)
-        const sameQuoteContainer =
-          !sameLineAfterList && !poppedList && inBlockQuotePara && blockQuoteBaseCol === curBaseCol
-        const opensPara = blockQuoteLineOpensParagraph(
-          lineSlice,
-          curRelPos,
-          curCol,
-          sameQuoteContainer,
-          isThematicBreakAt,
-        )
-        inLazyContainerPara = opensPara
-        inBlockQuotePara = opensPara
-        blockQuoteBaseCol = opensPara ? curBaseCol : -1
-        canStartDef = !opensPara && curBaseCol === 0
-        inParagraph = false
-        prevParaLine = ''
-        inTable = false
-        continueLine = true
-        break
-      }
-
-      // CommonMark §5.3: a nested list marker inside the innermost active list item's
-      // open paragraph must satisfy paragraph-interruption rules (unlike sibling items
-      // at a shallower column or items following a blank line).
-      const interruptingPara =
-        inParagraph ||
-        (!sameLineAfterList &&
-          curBaseCol > 0 &&
-          inLazyContainerPara &&
-          !inBlockQuotePara &&
-          curBaseIdx === listStack.length - 1)
-      const listMatch = matchListMarkerAt(lineSlice, curBaseCol, relCol, curRelPos, interruptingPara)
-      if (listMatch) {
-        popListsAbove(curCol)
-        listStack.push({ col: listMatch.contentCol, empty: listMatch.isEmpty })
-        inParagraph = false
-        prevParaLine = ''
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-        inTable = false
-        if (listMatch.isEmpty) {
-          inLazyContainerPara = false
-          canStartDef = !sameLineAfterList && curBaseCol === 0
-          continueLine = true
-          break
-        }
-        // Feed same-line content (nested list markers, fences, HTML blocks, headings,
-        // quotes, or indented code when gap > 4) through the unified block state machine.
-        inLazyContainerPara = false
-        canStartDef = false
-        curRelPos = listMatch.restPos
-        curCol = listMatch.restCol
-        curBaseIdx = listStack.length - 1
-        curBaseCol = listMatch.contentCol
-        sameLineAfterList = true
-        continue
-      }
-
-      break
-    }
-    if (continueLine) continue
-
-    const p = lineStart + curRelPos
-
-    // Per GFM §4.10, any remaining non-blank line (with or without `|`) stays a
-    // table row until a blank line or another block-level structure interrupts it.
-    if (inTable) {
-      canStartDef = false
-      inParagraph = false
-      prevParaLine = ''
-      inBlockQuotePara = false
-      blockQuoteBaseCol = -1
-      continue
-    }
-
-    // Recognize valid link reference definitions inside list items for block
-    // classification (so they do not open a lazy paragraph swallowing a following
-    // root definition), while keeping container definitions excluded from `refDefs`.
-    const isContainerDef = curBaseCol > 0 && !inLazyContainerPara && text[p] === '['
-
-    if (inLazyContainerPara || (curBaseCol > 0 && !isContainerDef)) {
-      canStartDef = false
-      inParagraph = false
-      prevParaLine = ''
-      if (!inLazyContainerPara && curBaseCol > 0) {
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-      }
-      inLazyContainerPara = true
-      continue
-    }
-
-    if (!isContainerDef && (!canStartDef || text[p] !== '[')) {
-      canStartDef = false
-      inParagraph = true
-      prevParaLine = lineSlice
-      listStack.length = 0
-      continue
-    }
-
-    const failDef = () => {
-      canStartDef = false
-      if (isContainerDef) {
-        inParagraph = false
-        prevParaLine = ''
-        inLazyContainerPara = true
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-      } else {
-        inParagraph = true
-        prevParaLine = lineSlice
-        listStack.length = 0
-      }
-    }
-
-    const defStart = p
-    const labelStart = p + 1
+    const isContainer = first.inContainer
+    const defStart = first.rawStart
+    let labelEndLineIdx = -1
     let closeBracket = -1
     let badLabel = false
-    for (let i = labelStart; i < rawLineEnd; i += 1) {
-      const ch = text[i]
-      if (ch === '\\' && i + 1 < rawLineEnd) {
-        i += 1
-        continue
-      }
-      if (ch === '[') {
-        badLabel = true
-        break
-      }
-      if (ch === ']') {
-        closeBracket = i
-        break
-      }
-    }
-    if (badLabel || closeBracket === -1 || closeBracket + 1 >= rawLineEnd || text[closeBracket + 1] !== ':') {
-      failDef()
-      continue
-    }
-    const labelLen = closeBracket - labelStart
-    const rawLabel = labelLen <= MAX_LINK_LABEL_LEN ? text.slice(labelStart, closeBracket) : ''
-    if (labelLen <= MAX_LINK_LABEL_LEN && (!rawLabel.trim() || rawLabel.trimStart().startsWith('^'))) {
-      failDef()
-      continue
-    }
+    let labelLen = 0
+    let hasNonWs = false
+    let firstNonWs = ''
+    let rawLabel = ''
 
+    for (let li = idx; li < lines.length; li += 1) {
+      const line = lines[li]
+      if (li > idx) {
+        labelLen += 1
+        if (labelLen <= MAX_LINK_LABEL_LEN) rawLabel += '\n'
+        if (isContainer && labelLen > MAX_LINK_LABEL_LEN) {
+          badLabel = true
+          break
+        }
+      }
+      const segStart = li === idx ? first.rawStart + 1 : line.rawStart
+      for (let i = segStart; i < line.rawEnd; i += 1) {
+        const ch = text[i]
+        if (ch === '\\' && i + 1 < line.rawEnd && isAsciiPunctuation(text.charCodeAt(i + 1))) {
+          if (!hasNonWs) {
+            hasNonWs = true
+            firstNonWs = '\\'
+          }
+          if (labelLen + 2 <= MAX_LINK_LABEL_LEN) rawLabel += text.slice(i, i + 2)
+          labelLen += 2
+          i += 1
+          if (isContainer && labelLen > MAX_LINK_LABEL_LEN) {
+            badLabel = true
+            break
+          }
+          continue
+        }
+        if (ch === '[') {
+          badLabel = true
+          break
+        }
+        if (ch === ']') {
+          labelEndLineIdx = li
+          closeBracket = i
+          break
+        }
+        if (ch !== ' ' && ch !== '\t') {
+          if (!hasNonWs) {
+            hasNonWs = true
+            firstNonWs = ch
+          }
+        }
+        if (labelLen < MAX_LINK_LABEL_LEN) rawLabel += ch
+        labelLen += 1
+        if (isContainer && labelLen > MAX_LINK_LABEL_LEN) {
+          badLabel = true
+          break
+        }
+      }
+      if (badLabel || closeBracket !== -1) break
+    }
+    if (badLabel || closeBracket === -1) break
+    const labelEndLine = lines[labelEndLineIdx]
+    if (closeBracket + 1 >= labelEndLine.rawEnd || text[closeBracket + 1] !== ':') break
+
+    // CommonMark §4.7 limits valid labels to 999 characters, non-empty, non-whitespace-only.
+    // Ignore footnote definitions (`[^id]:`). For container definitions, reject >999 so
+    // invalid definitions remain paragraph text; for root definitions, allow parsing to
+    // emit `link-exceeds-scanner-limit`.
+    if (labelLen === 0 || !hasNonWs || firstNonWs === '^') break
+    if (isContainer && labelLen > MAX_LINK_LABEL_LEN) break
+
+    let destLineIdx = labelEndLineIdx
     let destCursor = closeBracket + 2
-    let destLineEnd = rawLineEnd
-    let defEnd = rawLineEnd
-    let consumedNextOffset = offset
-    while (destCursor < destLineEnd && (text[destCursor] === ' ' || text[destCursor] === '\t')) destCursor += 1
-
-    // Allow a single line break between `[label]:` and its destination per CommonMark.
-    // Defer advancing `offset` until the next-line destination + optional title actually parses,
-    // and never consume a block-level opener (fence, ATX, thematic break, HTML block) as a destination.
-    if (destCursor === destLineEnd && nextOffset < text.length) {
-      const nextEol = text.indexOf('\n', nextOffset)
-      const nextRawEnd = nextEol === -1 ? text.length : (text[nextEol - 1] === '\r' ? nextEol - 1 : nextEol)
-      const nextLineSlice = text.slice(nextOffset, nextRawEnd)
-      const nextLead = measureLeadingIndent(text, nextOffset, nextRawEnd)
-      const nextRelPos = nextLead.pos - nextOffset
-      const nextBaseCol = isContainerDef && nextLead.col >= curBaseCol ? curBaseCol : 0
-      const nextRelCol = nextLead.col - nextBaseCol
-      const nextIsBlockOpener =
-        nextLead.blank ||
-        (nextRelCol <= 3 &&
-          (matchFenceOpenerAt(nextLineSlice, nextRelCol, nextRelPos) !== null ||
-            isAtxHeadingAt(nextLineSlice, nextRelPos) ||
-            createLineThematicBreakChecker(nextLineSlice)(nextRelPos) ||
-            isSetextUnderlineAt(nextLineSlice, nextRelPos) ||
-            nextLineSlice[nextRelPos] === '>' ||
-            matchListMarkerAt(nextLineSlice, nextBaseCol, nextRelCol, nextRelPos, true) !== null ||
-            (nextLineSlice[nextRelPos] === '<' &&
-              (matchHtmlBlock1To5EndPredicate(nextLineSlice, nextRelPos) !== null ||
-                matchHtmlBlockType6Or7(nextLineSlice, nextRelPos, false) > 0))))
-      if (!nextIsBlockOpener) {
-        destCursor = nextLead.pos
-        destLineEnd = nextRawEnd
-        defEnd = nextRawEnd
-        consumedNextOffset = nextEol === -1 ? text.length : nextEol + 1
-      }
+    while (destCursor < labelEndLine.rawEnd && (text[destCursor] === ' ' || text[destCursor] === '\t')) destCursor += 1
+    if (destCursor === labelEndLine.rawEnd) {
+      if (labelEndLineIdx + 1 >= lines.length) break
+      destLineIdx = labelEndLineIdx + 1
+      destCursor = lines[destLineIdx].rawStart
     }
-    if (destCursor >= destLineEnd) {
-      failDef()
-      continue
-    }
+    const destLine = lines[destLineIdx]
+    if (destCursor >= destLine.rawEnd) break
 
     let rawTarget = ''
     let targetStart = destCursor
     let afterDest = destCursor
     let destOverLimit = false
     if (text[destCursor] === '<') {
-      // Bound angle-bracket destination search strictly to the destination line so
-      // malformed `[a]: <...` lines never scan to EOF. Honor CommonMark backslash
-      // punctuation escapes (`\>`, `\<`, `\\`) inside `<...>`.
       let closeAngle = -1
       let nestedOpen = false
-      for (let i = destCursor + 1; i < destLineEnd; i += 1) {
+      for (let i = destCursor + 1; i < destLine.rawEnd; i += 1) {
         const ch = text[i]
-        if (ch === '\\' && i + 1 < destLineEnd && isAsciiPunctuation(text.charCodeAt(i + 1))) {
+        if (ch === '\\' && i + 1 < destLine.rawEnd && isAsciiPunctuation(text.charCodeAt(i + 1))) {
           i += 1
           continue
         }
@@ -2130,15 +1605,10 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           break
         }
       }
-      if (nestedOpen || closeAngle === -1) {
-        failDef()
-        continue
-      }
+      if (nestedOpen || closeAngle === -1) break
+      // CommonMark Example 200: empty `<>` is a valid link reference destination
+      // (with an empty target that emits no graph edge).
       const destLen = closeAngle - (destCursor + 1)
-      if (destLen === 0) {
-        failDef()
-        continue
-      }
       if (destLen > MAX_LINK_DEST_LEN) {
         destOverLimit = true
       } else {
@@ -2150,14 +1620,14 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       let end = destCursor
       let parenDepth = 0
       let badDest = false
-      while (end < destLineEnd) {
+      while (end < destLine.rawEnd) {
         const ch = text[end]
-        if (ch === '\\' && end + 1 < destLineEnd && isAsciiPunctuation(text.charCodeAt(end + 1))) {
+        if (ch === '\\' && end + 1 < destLine.rawEnd && isAsciiPunctuation(text.charCodeAt(end + 1))) {
           end += 2
           continue
         }
         const code = ch.charCodeAt(0)
-        if (ch === ' ' || ch === '\t' || code < 0x20 || ch === '<' || ch === '>') break
+        if (ch === ' ' || ch === '\t' || code < 0x20 || code === 0x7f) break
         if (ch === '(') {
           parenDepth += 1
         } else if (ch === ')') {
@@ -2169,14 +1639,8 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
         }
         end += 1
       }
-      if (badDest || parenDepth !== 0 || end === destCursor) {
-        failDef()
-        continue
-      }
-      if (end < destLineEnd && text[end] !== ' ' && text[end] !== '\t') {
-        failDef()
-        continue
-      }
+      if (badDest || parenDepth !== 0 || end === destCursor) break
+      if (end < destLine.rawEnd && text[end] !== ' ' && text[end] !== '\t') break
       if (end - destCursor > MAX_LINK_DEST_LEN) {
         destOverLimit = true
       } else {
@@ -2186,66 +1650,43 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       afterDest = end
     }
 
-    const destLineSlice = text.slice(afterDest, destLineEnd)
-    if (!hasOnlyOptionalTitleToLineEnd(destLineSlice, 0)) {
-      failDef()
-      continue
-    }
-    // CommonMark §4.7: when no title appears on the destination line, a standalone
-    // single-line title on the immediately following line belongs to this definition.
-    if (destLineSlice.trim().length === 0 && consumedNextOffset < text.length) {
-      const titleEol = text.indexOf('\n', consumedNextOffset)
-      const titleRawEnd = titleEol === -1 ? text.length : (text[titleEol - 1] === '\r' ? titleEol - 1 : titleEol)
-      const titleLine = text.slice(consumedNextOffset, titleRawEnd)
-      let tLead = 0
-      while (tLead < titleLine.length && (titleLine[tLead] === ' ' || titleLine[tLead] === '\t')) tLead += 1
-      if (tLead < titleLine.length && isStandaloneTitleToLineEnd(titleLine, tLead)) {
-        defEnd = titleRawEnd
-        consumedNextOffset = titleEol === -1 ? text.length : titleEol + 1
+    let wsAfter = afterDest
+    while (wsAfter < destLine.rawEnd && (text[wsAfter] === ' ' || text[wsAfter] === '\t')) wsAfter += 1
+    let endLineIdx = destLineIdx
+    let defEnd = destLine.rawEnd
+    if (wsAfter < destLine.rawEnd) {
+      if (wsAfter === afterDest) break
+      const titleMatch = parseRefDefTitleAcrossLines(text, lines, destLineIdx, wsAfter)
+      if (!titleMatch) break
+      endLineIdx = titleMatch.endLineIdx
+      defEnd = titleMatch.endPos
+    } else if (destLineIdx + 1 < lines.length) {
+      const nextLine = lines[destLineIdx + 1]
+      const titleMatch = parseRefDefTitleAcrossLines(text, lines, destLineIdx + 1, nextLine.rawStart)
+      if (titleMatch) {
+        endLineIdx = titleMatch.endLineIdx
+        defEnd = titleMatch.endPos
       }
     }
-    offset = consumedNextOffset
 
-    if (isContainerDef) {
-      if (labelLen > MAX_LINK_LABEL_LEN && text[labelStart] === '^') {
-        failDef()
-      } else {
-        canStartDef = false
-        inParagraph = false
-        prevParaLine = ''
-        inLazyContainerPara = false
-        inBlockQuotePara = false
-        blockQuoteBaseCol = -1
-      }
+    idx = endLineIdx + 1
+    defRanges.push([defStart, defEnd])
+
+    if (isContainer) {
+      const key = normalizeRefLabel(rawLabel)
+      if (key && !seenRefKeys.has(key)) seenRefKeys.add(key)
       continue
     }
 
     if (labelLen > MAX_LINK_LABEL_LEN) {
-      if (text[labelStart] === '^') {
-        canStartDef = false
-        inParagraph = true
-        prevParaLine = lineSlice
-        listStack.length = 0
-      } else {
-        canStartDef = true
-        inParagraph = false
-        prevParaLine = ''
-        listStack.length = 0
-        defRanges.push([defStart, defEnd])
-        recordLimitViolation(
-          limitViolations,
-          { start: defStart, end: defEnd },
-          `reference link label exceeds ${MAX_LINK_LABEL_LEN} UTF-16 code unit scanner limit`,
-        )
-      }
+      recordLimitViolation(
+        limitViolations,
+        { start: defStart, end: defEnd },
+        `reference link label exceeds ${MAX_LINK_LABEL_LEN} UTF-16 code unit scanner limit`,
+      )
       continue
     }
     if (destOverLimit) {
-      canStartDef = true
-      inParagraph = false
-      prevParaLine = ''
-      listStack.length = 0
-      defRanges.push([defStart, defEnd])
       recordLimitViolation(
         limitViolations,
         { start: defStart, end: defEnd },
@@ -2254,13 +1695,9 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       continue
     }
 
-    canStartDef = true
-    inParagraph = false
-    prevParaLine = ''
-    listStack.length = 0
-    defRanges.push([defStart, defEnd])
     const key = normalizeRefLabel(rawLabel)
-    if (!key || refDefs.has(key)) continue
+    if (!key || seenRefKeys.has(key)) continue
+    seenRefKeys.add(key)
     const { href, fragment, rawHrefLength } = decodeAndSplitDest(rawTarget)
     if (!href) continue
     refDefs.set(key, {
@@ -2270,8 +1707,353 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
       targetRange: { start: targetStart, end: targetStart + rawHrefLength },
     })
   }
-  if (htmlBlock) htmlRanges.push([htmlBlock.start, text.length])
-  return { fenceRanges, openFence: fence, htmlRanges, refDefs, defRanges }
+  if (idx > 0) lines.splice(0, idx)
+  return lines.length
+}
+
+// Unified single-pass CommonMark 0.31.2 Phase 1 + GFM §4.10 block-structure and
+// link-reference-definition scanner from `bodyStart` to EOF. Shared by
+// `unclosedFenceAtEnd`, `unscannedRegionsAndRefDefs`, and `scanMarkdownLinksDetailed`
+// using a real container stack (`blockquote` and `list` frames with tab-exact column
+// advancement) plus paragraph-buffer §4.7 leading-definition stripping so nested
+// containers, fences, HTML blocks 1–7, GFM tables, Setext headings, lazy
+// continuations, and link reference definitions share ONE exact state machine.
+function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
+  const fenceRanges = []
+  const htmlRanges = []
+  const refDefs = new Map()
+  const seenRefKeys = new Set()
+  const defRanges = []
+
+  const containers = [] // { kind: 'blockquote' } | { kind: 'list', padding, empty }
+  let openBlockQuotes = 0
+  let leaf = null // null | { kind: 'paragraph'|'fence'|'html15'|'html67'|'table'|'indented', ... }
+  let blankNoop = false
+
+  const closeLeaf = (endOffset) => {
+    if (!leaf) return
+    if (leaf.kind === 'fence') {
+      fenceRanges.push([leaf.start, endOffset])
+    } else if (leaf.kind === 'html15' || leaf.kind === 'html67') {
+      htmlRanges.push([leaf.start, endOffset])
+    } else if (leaf.kind === 'paragraph') {
+      stripLeadingRefDefs(text, leaf.lines, refDefs, seenRefKeys, defRanges, limitViolations)
+    }
+    leaf = null
+  }
+
+  const truncateContainers = (keepCount) => {
+    while (containers.length > keepCount) {
+      const popped = containers.pop()
+      if (popped.kind === 'blockquote') openBlockQuotes -= 1
+    }
+  }
+
+  let offset = bodyStart
+  while (offset < text.length) {
+    const lineStart = offset
+    const eol = text.indexOf('\n', lineStart)
+    const nextOffset = eol === -1 ? text.length : eol + 1
+    const rawLineEnd = eol === -1 ? text.length : (text[eol - 1] === '\r' ? eol - 1 : eol)
+    const lineSlice = text.slice(lineStart, rawLineEnd)
+    offset = nextOffset
+
+    const cur = { pos: 0, col: 0, virtualSpaces: 0 }
+    if (blankNoop) {
+      const quick = peekLineIndent(lineSlice, cur)
+      if (quick.blank) continue
+      blankNoop = false
+    }
+
+    // Step 1: Match open containers outer-to-inner per CommonMark Appendix A.
+    let matched = 0
+    let matchedBlank = false
+    while (matched < containers.length) {
+      const c = containers[matched]
+      const p = peekLineIndent(lineSlice, cur)
+      if (c.kind === 'blockquote') {
+        if (!p.blank && p.indent <= 3 && lineSlice[p.nextPos] === '>') {
+          cur.pos = p.nextPos + 1
+          cur.col = p.nextCol + 1
+          cur.virtualSpaces = 0
+          advanceLineSpaces(lineSlice, cur, 1)
+          matched += 1
+        } else {
+          break
+        }
+      } else {
+        // List item container (CommonMark §5.2).
+        if (p.blank) {
+          if (c.empty) break
+          cur.pos = lineSlice.length
+          cur.virtualSpaces = 0
+          matched += 1
+          matchedBlank = true
+          // Remaining non-empty list items also match a blank line unless a blockquote
+          // or empty list item sits deeper inside `containers`.
+          if (openBlockQuotes === 0) {
+            while (matched < containers.length && !containers[matched].empty) matched += 1
+            break
+          }
+        } else if (p.indent >= c.padding) {
+          advanceLineSpaces(lineSlice, cur, c.padding)
+          c.empty = false
+          matched += 1
+        } else {
+          break
+        }
+      }
+    }
+
+    let allMatched = matched === containers.length
+
+    // Step 2: Handle non-paragraph active leaf continuation or closure.
+    if (leaf && leaf.kind !== 'paragraph') {
+      if (!allMatched) {
+        closeLeaf(lineStart)
+        truncateContainers(matched)
+        allMatched = true
+      } else if (leaf.kind === 'fence') {
+        const p = matchedBlank ? { blank: true } : peekLineIndent(lineSlice, cur)
+        if (!p.blank && p.indent <= 3 && isFenceCloserAt(lineSlice, p.indent, p.nextPos, leaf)) {
+          closeLeaf(nextOffset)
+        }
+        continue
+      } else if (leaf.kind === 'html67') {
+        const p = matchedBlank ? { blank: true } : peekLineIndent(lineSlice, cur)
+        if (p.blank) closeLeaf(lineStart)
+        continue
+      } else if (leaf.kind === 'html15') {
+        if (!matchedBlank && leaf.endCheck(lineSlice.slice(cur.pos))) {
+          closeLeaf(nextOffset)
+        }
+        continue
+      } else if (leaf.kind === 'indented') {
+        const p = matchedBlank ? { blank: true } : peekLineIndent(lineSlice, cur)
+        if (p.blank || p.indent >= 4) continue
+        leaf = null
+      } else if (leaf.kind === 'table') {
+        const p = matchedBlank ? { blank: true } : peekLineIndent(lineSlice, cur)
+        if (p.blank) {
+          leaf = null
+          if (openBlockQuotes === 0 && (containers.length === 0 || !containers[containers.length - 1].empty)) {
+            blankNoop = true
+          }
+          continue
+        }
+        if (p.indent >= 4) {
+          leaf = { kind: 'indented' }
+          continue
+        }
+        // Check whether a block-level structure interrupts the GFM table; if not, stay a table row.
+        const tc = lineSlice[p.nextPos]
+        const tableInterrupted =
+          tc === '>' ||
+          (tc === '#' && isAtxHeadingAt(lineSlice, p.nextPos)) ||
+          matchFenceOpenerAt(lineSlice, p.indent, p.nextPos) !== null ||
+          ((tc === '*' || tc === '-' || tc === '_') && createLineThematicBreakChecker(lineSlice)(p.nextPos)) ||
+          (tc === '<' &&
+            (matchHtmlBlock1To5EndPredicate(lineSlice, p.nextPos) !== null ||
+              matchHtmlBlockType6Or7(lineSlice, p.nextPos, true) > 0)) ||
+          matchListMarkerAt(lineSlice, p, false) !== null
+        if (!tableInterrupted) continue
+        leaf = null
+      }
+    }
+
+    // Step 3: Check new container/leaf block starts on the remaining line, or
+    // append to / lazily continue an open paragraph leaf.
+    let openedContainerOnLine = false
+    let checkThematicBreak = null
+    const isThematicBreakAt = (pos) => {
+      if (!checkThematicBreak) checkThematicBreak = createLineThematicBreakChecker(lineSlice)
+      return checkThematicBreak(pos)
+    }
+
+    const closeUnmatchedForNewBlock = () => {
+      if (leaf) closeLeaf(lineStart)
+      if (!allMatched) {
+        truncateContainers(matched)
+        allMatched = true
+      }
+    }
+
+    while (true) {
+      const p = matchedBlank ? { blank: true, indent: 0, nextPos: lineSlice.length, nextCol: cur.col } : peekLineIndent(lineSlice, cur)
+      if (p.blank) {
+        if (leaf) closeLeaf(lineStart)
+        if (!allMatched) truncateContainers(matched)
+        if (openBlockQuotes === 0 && leaf === null && (containers.length === 0 || !containers[containers.length - 1].empty)) {
+          blankNoop = true
+        }
+        break
+      }
+
+      if (p.indent >= 4) {
+        if (leaf?.kind === 'paragraph') {
+          leaf.lines.push({
+            rawStart: lineStart + p.nextPos,
+            rawEnd: rawLineEnd,
+            lineStart,
+            nextOffset,
+            indent: p.indent,
+            inContainer: matched > 0 || openedContainerOnLine,
+          })
+        } else {
+          closeUnmatchedForNewBlock()
+          leaf = { kind: 'indented' }
+        }
+        break
+      }
+
+      const ch = lineSlice[p.nextPos]
+
+      // 1. Block quote marker (`>`).
+      if (ch === '>') {
+        closeUnmatchedForNewBlock()
+        containers.push({ kind: 'blockquote' })
+        openBlockQuotes += 1
+        openedContainerOnLine = true
+        matched = containers.length
+        allMatched = true
+        cur.pos = p.nextPos + 1
+        cur.col = p.nextCol + 1
+        cur.virtualSpaces = 0
+        advanceLineSpaces(lineSlice, cur, 1)
+        continue
+      }
+
+      // 2. ATX heading (`#`).
+      if (ch === '#' && isAtxHeadingAt(lineSlice, p.nextPos)) {
+        closeUnmatchedForNewBlock()
+        break
+      }
+
+      // 3. Fenced code block opener (``` or ~~~).
+      const fenceOpen = matchFenceOpenerAt(lineSlice, p.indent, p.nextPos)
+      if (fenceOpen) {
+        closeUnmatchedForNewBlock()
+        leaf = {
+          kind: 'fence',
+          ...fenceOpen,
+          indent: p.nextCol,
+          start: lineStart + p.nextPos,
+          hasBlockQuote: openBlockQuotes > 0,
+        }
+        break
+      }
+
+      // 4. HTML block types 1–7.
+      if (ch === '<') {
+        const endCheck = matchHtmlBlock1To5EndPredicate(lineSlice, p.nextPos)
+        if (endCheck) {
+          closeUnmatchedForNewBlock()
+          const openPos = lineStart + p.nextPos
+          if (endCheck(lineSlice.slice(p.nextPos))) {
+            htmlRanges.push([openPos, nextOffset])
+          } else {
+            leaf = { kind: 'html15', start: openPos, endCheck }
+          }
+          break
+        }
+        // CommonMark §4.6: type-7 HTML cannot interrupt an open paragraph (including
+        // lazy container paragraphs, matching CommonMark.js and markdown-it).
+        const allowType7 = !(leaf?.kind === 'paragraph')
+        const htmlKind = matchHtmlBlockType6Or7(lineSlice, p.nextPos, allowType7)
+        if (htmlKind > 0) {
+          closeUnmatchedForNewBlock()
+          leaf = { kind: 'html67', start: lineStart + p.nextPos }
+          break
+        }
+      }
+
+      // 5. Setext heading underline (only when all containers matched an open paragraph
+      // with at least one content line remaining after stripping leading §4.7 definitions).
+      if (allMatched && leaf?.kind === 'paragraph' && (ch === '=' || ch === '-') && isSetextUnderlineAt(lineSlice, p.nextPos)) {
+        const remaining = stripLeadingRefDefs(text, leaf.lines, refDefs, seenRefKeys, defRanges, limitViolations)
+        if (remaining > 0) {
+          leaf = null
+          break
+        }
+        // Paragraph consisted solely of definitions: fall through so `---` can be a
+        // thematic break and `===` starts a new paragraph (CommonMark Example 197).
+        leaf = null
+      }
+
+      // 6. Thematic break (`---`, `***`, `___`).
+      if ((ch === '*' || ch === '-' || ch === '_') && isThematicBreakAt(p.nextPos)) {
+        closeUnmatchedForNewBlock()
+        break
+      }
+
+      // 7. GFM §4.10 table delimiter row following an open paragraph in the same container.
+      // Check header-row indent (<= 3) and cell count before stripping leading definitions
+      // so `stripLeadingRefDefs` runs at most once per paragraph (strictly O(N)).
+      if (allMatched && leaf?.kind === 'paragraph') {
+        const delimCells = parseGfmTableDelimiterCellCount(lineSlice, p.nextPos)
+        if (delimCells > 0) {
+          const headerEntry = leaf.lines[leaf.lines.length - 1]
+          if (headerEntry.indent <= 3) {
+            const headerSlice = text.slice(headerEntry.rawStart, headerEntry.rawEnd)
+            if (headerSlice.trim().length > 0 && countGfmTableCells(headerSlice) === delimCells) {
+              const remaining = stripLeadingRefDefs(text, leaf.lines, refDefs, seenRefKeys, defRanges, limitViolations)
+              if (remaining > 0) {
+                leaf = { kind: 'table' }
+                break
+              }
+              leaf = null
+            }
+          }
+        }
+      }
+
+      // 8. List item marker (CommonMark §5.2 / §5.3).
+      const interruptingPara = allMatched && leaf?.kind === 'paragraph'
+      const lm = matchListMarkerAt(lineSlice, p, interruptingPara)
+      if (lm) {
+        closeUnmatchedForNewBlock()
+        containers.push({ kind: 'list', padding: lm.padding, empty: lm.isEmpty })
+        openedContainerOnLine = true
+        matched = containers.length
+        allMatched = true
+        cur.pos = lm.afterMarker
+        cur.col = lm.afterCol
+        cur.virtualSpaces = 0
+        advanceLineSpaces(lineSlice, cur, lm.spacesAfterMarker)
+        if (lm.isEmpty) break
+        continue
+      }
+
+      // 9. Ordinary paragraph line (either continuing/lazily continuing `leaf`, or
+      // opening a new paragraph after closing any unmatched containers).
+      const lineEntry = {
+        rawStart: lineStart + p.nextPos,
+        rawEnd: rawLineEnd,
+        lineStart,
+        nextOffset,
+        indent: p.indent,
+        inContainer: matched > 0 || openedContainerOnLine,
+      }
+      if (leaf?.kind === 'paragraph') {
+        leaf.lines.push(lineEntry)
+      } else {
+        if (!allMatched) truncateContainers(matched)
+        leaf = { kind: 'paragraph', lines: [lineEntry] }
+      }
+      break
+    }
+  }
+
+  let openFence = null
+  if (leaf?.kind === 'fence') {
+    fenceRanges.push([leaf.start, text.length])
+    if (!leaf.hasBlockQuote) {
+      openFence = { char: leaf.char, length: leaf.length, indent: leaf.indent, start: leaf.start }
+    }
+  } else {
+    closeLeaf(text.length)
+  }
+  return { fenceRanges, openFence, htmlRanges, refDefs, defRanges }
 }
 
 // Confirm whether an unangled balanced/escaped destination that already exceeded
@@ -2800,7 +2582,6 @@ function unscannedRegionsAndRefDefs(text, limitViolations) {
   const bodyStart = frontMatterEnd(text)
   const scanned = scanBlocksAndRefDefs(text, bodyStart, limitViolations)
   const blockRanges = bodyStart > 0 ? [[0, bodyStart], ...scanned.fenceRanges] : [...scanned.fenceRanges]
-  if (scanned.openFence) blockRanges.push([scanned.openFence.start, text.length])
   for (const hr of scanned.htmlRanges) blockRanges.push(hr)
   const ranges = [...blockRanges]
 

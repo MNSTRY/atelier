@@ -1825,3 +1825,203 @@ kg:
   fs.writeFileSync(path.join(sample.dir, 'content/r15-strict-edges.md'), body.replace(/\n/g, '\r\n'))
   checkErrors('CRLF')
 })
+
+test('strict links enforce CommonMark Phase 1 container stack, multi-line/empty definitions, container precedence, blockquote fences/HTML, and container GFM tables (Sol A15-1..A15-4, Opus R15-1..R15-3, P3-A)', (t) => {
+  const sample = makeSampleProject(t)
+  const over1000 = 'a'.repeat(1000)
+  const ok999 = 'b'.repeat(999)
+  const body = `---
+title: Round 16 Phase 1 container stack and reference definition semantics
+summary: Verifies A15-1..A15-4, R15-1..R15-3, and P3-A in LF and CRLF.
+kg:
+  id: sample-workspace:r16-phase1
+  type: guide
+  status: active
+  audience: private
+---
+
+[u1][a15-1a] [u2][a15-1b] [u3][a15-1c]
+[u4][a15-2-1000q] [u5][a15-2-999q] [u6][a15-2-1000l] [u7][a15-2-999l]
+[u8][a15-3a] [u9][a15-3b] [u10][a15-3c] [u11][a15-3d] [u12][ml1 ml2]
+[u13][a15-4a] [u14][a15-4b] [u15][a15-4c] [u16][a15-4d] [u17][a15-4e]
+[u18][r15-1a] [u19][r15-1b] [u20][r15-1c] [u21][r15-1d]
+[u22][r15-2a] [u23][r15-2b] [u24][r15-2c]
+[u25][shadow] [u26][shadow-empty]
+[u27][p3-list-tbl] [u28][p3-quote-tbl] [u29][p3-indented-hdr]
+
+- > q
+> ===
+> >\t\tcode
+[a15-1a]: ./missing-a15-1a.md
+
+- > q
+> ===
+> > ===
+[a15-1b]: ./ignored-a15-1b.md
+
+> - [o1]: ./ignored-a15-1c-inner.md
+  >\t\tcode
+[a15-1c]: ./ignored-a15-1c.md
+
+> [${over1000}]: ./ignored-1000q-inner.md
+[a15-2-1000q]: ./ignored-1000q.md
+
+> [${ok999}]: ./ignored-999q-inner.md
+[a15-2-999q]: ./missing-999q.md
+
+- [${over1000}]: ./ignored-1000l-inner.md
+[a15-2-1000l]: ./ignored-1000l.md
+
+- [${ok999}]: ./ignored-999l-inner.md
+[a15-2-999l]: ./missing-999l.md
+
+> [m1]:
+> ./ignored-m1-inner.md
+[a15-3a]: ./missing-a15-3a.md
+
+> [m2]: ./ignored-m2-inner.md
+> "title"
+[a15-3b]: ./missing-a15-3b.md
+
+> [m3]: ./ignored-m3-inner.md
+"title"
+===
+[a15-3c]: ./ignored-a15-3c.md
+
+> [m4]: ./ignored-m4-inner.md
+> "multi
+> line title"
+> ===
+[a15-3d]: ./ignored-a15-3d.md
+
+[ml1
+ml2]: ./missing-multiline-label.md
+
+[e1]: <>
+===
+[a15-4a]: ./ignored-a15-4a.md
+
+- [e2]: <>
+===
+[a15-4b]: ./ignored-a15-4b.md
+
+> [e3]: <>
+===
+[a15-4c]: ./ignored-a15-4c.md
+
+[e4]: <>
+[a15-4d]: ./missing-a15-4d.md
+
+> [e5]: <>
+[a15-4e]: ./missing-a15-4e.md
+
+> [c1]: ./ignored-r15-1a-inner.md
+    > x
+[r15-1a]: ./ignored-r15-1a.md
+
+> - 42. [c2]: ./ignored-r15-1b-inner.md
+>       text
+[r15-1b]: ./ignored-r15-1b.md
+
+> [c3]: ./ignored-r15-1c-inner.md "t"
+     > ===
+[r15-1c]: ./ignored-r15-1c.md
+
+42. [c4]:
+42. "t"
+[r15-1d]: ./ignored-r15-1d.md
+
+- > [c5]:
+\t===
+[r15-2a]: ./missing-r15-2a.md
+
+- > <div>
+     > [c6]: ./ignored-r15-2b-inner.md
+     > ===
+[r15-2b]: ./missing-r15-2b.md
+
+>\t~~~
+>\t[c7]: ./ignored-r15-2c-inner.md
+>\t===
+[r15-2c]: ./missing-r15-2c.md
+
+> \`\`\`
+> [in-q-fence](./ignored-in-quote-fence.md)
+> \`\`\`
+[after-q-fence](./missing-after-quote-fence.md)
+
+> [shadow]: ./ignored-container-winner.md
+
+[shadow]: ./ignored-later-root-shadowed.md
+
+> [shadow-empty]: <>
+
+[shadow-empty]: ./ignored-later-root-shadowed-empty.md
+
+- | a | b |
+  | - | - |
+[p3-list-tbl]: ./missing-after-list-table.md
+
+> | a | b |
+> | - | - |
+[p3-quote-tbl]: ./missing-after-quote-table.md
+
+a
+    | b | c |
+| - | - |
+[p3-indented-hdr]: ./ignored-after-indented-header.md
+`
+  fs.writeFileSync(path.join(sample.dir, 'content/r16-phase1.md'), body)
+  const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+  const expectedMissing = [
+    'missing-a15-1a.md',
+    'missing-999q.md',
+    'missing-999l.md',
+    'missing-a15-3a.md',
+    'missing-a15-3b.md',
+    'missing-multiline-label.md',
+    'missing-a15-4d.md',
+    'missing-a15-4e.md',
+    'missing-r15-2a.md',
+    'missing-r15-2b.md',
+    'missing-r15-2c.md',
+    'missing-after-quote-fence.md',
+    'missing-after-list-table.md',
+    'missing-after-quote-table.md',
+  ]
+  const checkErrors = (label) => {
+    const errors = unresolvedLinkErrors(project)
+    assert.equal(
+      errors.length,
+      expectedMissing.length,
+      `[${label}] expected exactly ${expectedMissing.length} unresolved link errors, got ${errors.length}:\n${errors.join('\n')}`,
+    )
+    for (const name of expectedMissing) {
+      assert.ok(
+        errors.some((e) => e.includes(name)),
+        `[${label}] expected unresolved error for ${name}, got:\n${errors.join('\n')}`,
+      )
+    }
+    assert.equal(
+      errors.some((e) => e.includes('ignored-')),
+      false,
+      `[${label}] unexpected literal/suppressed diagnostic:\n${errors.join('\n')}`,
+    )
+  }
+  checkErrors('LF')
+  fs.writeFileSync(path.join(sample.dir, 'content/r16-phase1.md'), body.replace(/\n/g, '\r\n'))
+  checkErrors('CRLF')
+
+  // Verify linear scaling on blank-line runs after deeply nested lists and alternating
+  // mismatched GFM delimiter rows following an unclosed `[` label opener.
+  const t0 = performance.now()
+  assert.equal(
+    scanMarkdownLinks(`${'- '.repeat(80000)}x\n${'\n'.repeat(10000)}[r]: ./ok.md\n\n[u][r]\n`).length,
+    1,
+  )
+  assert.equal(
+    scanMarkdownLinks(`[a\n| a | b |\n${'| - |\n| - | - |\n'.repeat(25000)}\n[r]: ./ok.md\n\n[u][r]\n`).length,
+    1,
+  )
+  assert.ok(performance.now() - t0 < 2000, 'nested-container blank runs and alternating GFM delimiters must stay linear')
+})
