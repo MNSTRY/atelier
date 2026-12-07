@@ -475,13 +475,41 @@ test('ruleIdentity file pins match installed bytes, Git blob OIDs, and commit/tr
   }
   const shallow = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).trim()
   const isPullRequestCi = process.env.GITHUB_EVENT_NAME === 'pull_request' && shallow !== 'true'
+  // Determine whether this PR actually touches rule-identity.mjs or any pinned
+  // file relative to the PR base. On future PRs opened after a squash-merge of
+  // an earlier pin PR, neither the historical commit nor tree exists in Git and
+  // the new PR does not touch the pinned files, so those PRs keep the explicit
+  // squash fallback while any PR modifying rule-identity.mjs or a pinned file
+  // hard-asserts exact commit -> tree -> blob membership.
+  let prTouchesPinnedFiles = false
+  if (isPullRequestCi) {
+    const watchedPaths = new Set(['src/knowledge-health/rule-identity.mjs', ...ruleIdentity.files.map((p) => p.path)])
+    const baseCandidates = []
+    if (process.env.GITHUB_BASE_REF) {
+      baseCandidates.push(`origin/${process.env.GITHUB_BASE_REF}`, process.env.GITHUB_BASE_REF)
+    }
+    const parents = spawnSync('git', ['-C', repoRoot, 'rev-list', '--parents', '-n', '1', 'HEAD'], { encoding: 'utf8' })
+    const parentIds = parents.status === 0 ? parents.stdout.trim().split(/\s+/).slice(1) : []
+    if (parentIds.length >= 2) baseCandidates.push(parentIds[0])
+    baseCandidates.push('origin/main', 'main', 'HEAD~1')
+    for (const candidate of baseCandidates) {
+      const mb = spawnSync('git', ['-C', repoRoot, 'merge-base', candidate, 'HEAD'], { encoding: 'utf8' })
+      if (mb.status !== 0) continue
+      const diff = spawnSync('git', ['-C', repoRoot, 'diff', '--name-only', `${mb.stdout.trim()}..HEAD`], { encoding: 'utf8' })
+      if (diff.status !== 0) continue
+      const changed = diff.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      prTouchesPinnedFiles = changed.some((file) => watchedPaths.has(file))
+      break
+    }
+  }
   const hasTree = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.tree}^{tree}`], { stdio: 'ignore' })
   const hasCommit = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.commit}^{commit}`], { stdio: 'ignore' })
-  // On full-history pull_request CI (and whenever either object is present),
-  // require exact commit -> tree -> blob membership. On post-squash main or
-  // shallow clones where both historical PR objects are absent, emit an explicit
-  // diagnostic while the unconditional byte/SHA-256/blob-OID checks above hold.
-  if (!isPullRequestCi && hasCommit.status !== 0 && hasTree.status !== 0) {
+  // Require exact commit -> tree -> blob membership whenever either pinned object
+  // exists in Git OR this full-history PR touches rule-identity.mjs or a pinned
+  // file. On post-squash main, shallow clones, or unrelated future PRs where both
+  // historical objects are absent, emit an explicit diagnostic while the
+  // unconditional byte/SHA-256/blob-OID checks above hold.
+  if (!(isPullRequestCi && prTouchesPinnedFiles) && hasCommit.status !== 0 && hasTree.status !== 0) {
     t.diagnostic(`skipping historical commit/tree lookup (${ruleIdentity.commit}/${ruleIdentity.tree} not reachable in this checkout; file bytes, sha256, and git blob OIDs verified)`)
     return
   }

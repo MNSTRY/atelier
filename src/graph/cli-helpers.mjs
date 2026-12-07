@@ -7,6 +7,7 @@ const STRICT_LINK_CODES = new Set([
   'link-target-ambiguous',
   'link-href-malformed',
   'link-source-not-utf8',
+  'link-exceeds-scanner-limit',
 ])
 
 export function formatLinkDiagnostic(diag) {

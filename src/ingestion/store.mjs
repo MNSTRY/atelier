@@ -143,12 +143,55 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
     catch (error) { if (error.code === 'ENOENT') refuse('INGESTION_MISSING', 'ingestion plan state is unavailable'); throw error; }
     if (!same(valid('workspace', readJson(identityPath)), identity)) refuse('INGESTION_WORKSPACE', 'ingestion workspace identity differs');
   }
+  const DEDUP_NONCE_PREFIX = 'dd1:';
+  function verifyCompanionFile(planDir, plan, { requireCompanion = false, expectedDigest = null } = {}) {
+    const planDeclaredCompanion = typeof plan.nonce === 'string' && plan.nonce.startsWith(DEDUP_NONCE_PREFIX);
+    const mustExist = planDeclaredCompanion || requireCompanion || expectedDigest !== null;
+    const file = path.join(planDir, 'deduplication.json');
+    if (!fs.existsSync(file)) {
+      if (mustExist) refuse('INGESTION_MISSING', 'required deduplication companion record is missing');
+      return null;
+    }
+    const record = readJson(file);
+    if (
+      !record ||
+      typeof record !== 'object' ||
+      Array.isArray(record) ||
+      record.schema !== 'mnstry.atelier-ingestion-deduplication@v1' ||
+      record.planId !== plan.planId ||
+      record.planDigest !== plan.planDigest ||
+      typeof record.digest !== 'string'
+    ) {
+      refuse('INGESTION_INTEGRITY', 'stored deduplication companion record is invalid');
+    }
+    const { digest, ...unsealedRecord } = record;
+    if (ingestionDigest(unsealedRecord) !== digest) {
+      refuse('INGESTION_INTEGRITY', 'stored deduplication companion digest mismatch');
+    }
+    if (planDeclaredCompanion) {
+      const { planId: _pid, planDigest: _pdig, ...commitmentBody } = unsealedRecord;
+      const expectedCommitment = `${DEDUP_NONCE_PREFIX}${ingestionDigest(commitmentBody).slice(7, 39)}`;
+      if (plan.nonce !== expectedCommitment) {
+        refuse('INGESTION_INTEGRITY', 'stored deduplication companion does not match plan commitment');
+      }
+    }
+    if (expectedDigest !== null && digest !== expectedDigest) {
+      refuse('INGESTION_INTEGRITY', 'stored deduplication companion digest does not match expectedDigest');
+    }
+    return record;
+  }
   const readers = new Map();
   function load({ planId, planDigest } = {}) {
     checkIdentity(); valid('id', planId); valid('digest', planDigest);
     const planDir = existingDirectory('plans', planId), plan = valid('plan', readJson(path.join(planDir, 'plan.json')));
     const { planDigest: actualDigest, planId: actualId, ...body } = plan;
     if (actualId !== `plan-${ingestionDigest(body).slice(7, 47)}` || actualId !== planId || actualDigest !== ingestionDigest({ ...body, planId: actualId }) || actualDigest !== planDigest || plan.workspaceId !== workspaceId) refuse('INGESTION_STALE', 'plan identity or digest differs');
+    // Plans created with deduplicateByDigest carry a dd1: commitment in plan.nonce;
+    // verify the sealed deduplication companion automatically on every restore/load
+    // while leaving legacy non-deduplicated plans untouched.
+    if (typeof plan.nonce === 'string' && plan.nonce.startsWith(DEDUP_NONCE_PREFIX)) {
+      verifyCompanionFile(planDir, plan, { requireCompanion: true });
+    }
     const eventDir = existingDirectory('plans', planId, 'events');
     const names = fs.readdirSync(eventDir).filter(name => !isPendingPrivateWrite(name));
     if (names.length > plan.items.length * 2) refuse('INGESTION_INTEGRITY', 'ingestion journal exceeds its event bound');
@@ -294,15 +337,12 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
         }));
         const dedup = deduplicateByDigest ? deduplicateSourcesByDigest(rawItems) : null;
         const items = dedup ? dedup.unique : rawItems;
-        const body = { schema: schema('plan'), workspaceId, createdAt: new Date().toISOString(), nonce: randomUUID(), scope: input.scope, purpose: input.purpose, budget: input.budget, items, census: 'explicit-selection-only', semanticAcceptance: 'pending' };
-        const planId = `plan-${ingestionDigest(body).slice(7, 47)}`;
-        const plan = valid('plan', { ...body, planId, planDigest: ingestionDigest({ ...body, planId }) });
-        const bytes = canonicalize(plan) + '\n';
-        if (Buffer.byteLength(bytes) > INGESTION_MAX_PLAN_BYTES) refuse('INGESTION_LIMIT', 'ingestion plan byte ceiling exceeded');
-        // Build, seal, and size-check the deduplication companion BEFORE publishing
-        // plan.json (the commit marker) so an oversize companion or mid-write crash
-        // never leaves a committed plan without its deduplication companion.
-        let companionBytes = null;
+        // When deduplicateByDigest is enabled, build the companion commitment payload
+        // first and bind its 128-bit digest into plan.nonce (`dd1:<32-hex>`, 36 chars,
+        // preserving the frozen v1 plan schema) so every subsequent load/status/run
+        // automatically detects a missing or tampered companion file.
+        let companionCommitmentBody = null;
+        let nonce = randomUUID();
         if (dedup) {
           const duplicates = [];
           for (const group of Object.values(dedup.duplicatesByKey)) {
@@ -318,16 +358,31 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
               });
             }
           }
-          const companionBody = {
+          companionCommitmentBody = {
             schema: 'mnstry.atelier-ingestion-deduplication@v1',
-            planId: plan.planId,
-            planDigest: plan.planDigest,
+            salt: randomUUID(),
             totalCount: dedup.totalCount,
             uniqueCount: dedup.uniqueCount,
             duplicateCount: dedup.duplicateCount,
             duplicates,
           };
-          const companion = seal(companionBody);
+          nonce = `${DEDUP_NONCE_PREFIX}${ingestionDigest(companionCommitmentBody).slice(7, 39)}`;
+        }
+        const body = { schema: schema('plan'), workspaceId, createdAt: new Date().toISOString(), nonce, scope: input.scope, purpose: input.purpose, budget: input.budget, items, census: 'explicit-selection-only', semanticAcceptance: 'pending' };
+        const planId = `plan-${ingestionDigest(body).slice(7, 47)}`;
+        const plan = valid('plan', { ...body, planId, planDigest: ingestionDigest({ ...body, planId }) });
+        const bytes = canonicalize(plan) + '\n';
+        if (Buffer.byteLength(bytes) > INGESTION_MAX_PLAN_BYTES) refuse('INGESTION_LIMIT', 'ingestion plan byte ceiling exceeded');
+        // Build, seal, and size-check the deduplication companion BEFORE publishing
+        // plan.json (the commit marker) so an oversize companion or mid-write crash
+        // never leaves a committed plan without its deduplication companion.
+        let companionBytes = null;
+        if (companionCommitmentBody) {
+          const companion = seal({
+            ...companionCommitmentBody,
+            planId: plan.planId,
+            planDigest: plan.planDigest,
+          });
           companionBytes = canonicalize(companion) + '\n';
           if (Buffer.byteLength(companionBytes) > INGESTION_MAX_PLAN_BYTES) {
             refuse('INGESTION_LIMIT', 'ingestion deduplication companion byte ceiling exceeded');
@@ -370,34 +425,9 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
       if (expectedDigest !== null && typeof expectedDigest !== 'string') {
         refuse('INGESTION_INVALID', 'expectedDigest must be a string when provided');
       }
-      load({ planId, planDigest });
-      const file = path.join(directory('plans', planId), 'deduplication.json');
-      if (!fs.existsSync(file)) {
-        if (requireCompanion || expectedDigest !== null) {
-          refuse('INGESTION_MISSING', 'required deduplication companion record is missing');
-        }
-        return null;
-      }
-      const record = readJson(file);
-      if (
-        !record ||
-        typeof record !== 'object' ||
-        Array.isArray(record) ||
-        record.schema !== 'mnstry.atelier-ingestion-deduplication@v1' ||
-        record.planId !== planId ||
-        record.planDigest !== planDigest ||
-        typeof record.digest !== 'string'
-      ) {
-        refuse('INGESTION_INTEGRITY', 'stored deduplication companion record is invalid');
-      }
-      const { digest, ...unsealedRecord } = record;
-      if (ingestionDigest(unsealedRecord) !== digest) {
-        refuse('INGESTION_INTEGRITY', 'stored deduplication companion digest mismatch');
-      }
-      if (expectedDigest !== null && digest !== expectedDigest) {
-        refuse('INGESTION_INTEGRITY', 'stored deduplication companion digest does not match expectedDigest');
-      }
-      return record;
+      const { plan } = load({ planId, planDigest });
+      const planDir = existingDirectory('plans', planId);
+      return verifyCompanionFile(planDir, plan, { requireCompanion, expectedDigest });
     },
     query(input = {}) {
       const { planId, planDigest, query, limit = 20 } = exactRequest(input, ['planId', 'planDigest', 'query', 'limit']);

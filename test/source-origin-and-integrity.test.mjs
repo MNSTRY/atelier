@@ -523,7 +523,7 @@ test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments wh
   const blankSplit = scanMarkdownLinks('Not a [broken\n\nlabel](./d.md) or [crlf\r\n  \r\nblank](./e.md).\n')
   assert.equal(blankSplit.length, 0)
 
-  // Inclusive boundary checks at exact MAX_LINK_LABEL_LEN (999) and MAX_LINK_DEST_LEN (4096)
+  // Inclusive boundary checks at exact MAX_LINK_LABEL_LEN (999) and MAX_LINK_DEST_LEN (4096) UTF-16 code units
   const label999 = 'a'.repeat(999)
   const label1000 = 'a'.repeat(1000)
   const dest4096 = 'd'.repeat(4093) + '.md'
@@ -534,9 +534,50 @@ test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments wh
   assert.equal(scanMarkdownLinks(`[x][${label1000}]\n\n[${label1000}]: ./ok.md\n`).length, 0)
   assert.equal(scanMarkdownLinks(`[ok](${dest4096})`).length, 1)
   assert.equal(scanMarkdownLinks(`[ok](${dest4097})`).length, 0)
+
+  // Sol R5 A1: inline Markdown quoted/parenthesized titles, angle-bracket destinations with spaces, and balanced parens
+  const titled = scanMarkdownLinks('See [a](./guide.md "Guide Title") and [b](./other.md \'Other\') and [c](./third.md (Paren Title)).\n')
+  assert.deepEqual(titled.map((l) => l.href), ['./guide.md', './other.md', './third.md'])
+  const angled = scanMarkdownLinks('See [a](<./my guide.md>) and [b](<./my guide.md#sec> "Quoted").\n')
+  assert.deepEqual(angled.map((l) => ({ href: l.href, fragment: l.fragment })), [
+    { href: './my guide.md', fragment: '' },
+    { href: './my guide.md', fragment: '#sec' },
+  ])
+  const balanced = scanMarkdownLinks('See [a](./guide(2026).md) and [b](./a(b(c)).md "Nested").\n')
+  assert.deepEqual(balanced.map((l) => l.href), ['./guide(2026).md', './a(b(c)).md'])
+  assert.equal(
+    'See [a](./guide(2026).md) and [b](./a(b(c)).md "Nested").\n'.slice(balanced[0].targetRange.start, balanced[0].targetRange.end),
+    './guide(2026).md',
+  )
 })
 
-test('scanMarkdownLinks stays fast across adversarial bracket, task-box, code-span, wikilink, angle-def, and unclosed-dest shapes', () => {
+test('strict links emit bounded link-exceeds-scanner-limit diagnostics for over-limit labels and destinations (Sol R5 A2)', (t) => {
+  const sample = makeSampleProject(t)
+  const overLabel = 'a'.repeat(1000)
+  const overDest = './' + 'd'.repeat(4095) + '.md'
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/overlimit.md'),
+    `---
+title: Over-limit links
+summary: Verifies strict-mode refusal for links exceeding UTF-16 scanner bounds.
+kg:
+  id: sample-workspace:overlimit
+  type: guide
+  status: active
+  audience: private
+---
+
+[${overLabel}](./ok.md)
+[ok](${overDest})
+`,
+  )
+  const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+  const errors = unresolvedLinkErrors(project)
+  assert.equal(errors.length, 2, `expected 2 link-exceeds-scanner-limit errors, got:\n${errors.join('\n')}`)
+  assert.ok(errors.every((e) => e.includes('link-exceeds-scanner-limit')))
+})
+
+test('scanMarkdownLinks stays fast and stack-safe across adversarial shapes, dense single-paragraph code spans, and 200k links', () => {
   const def = '\n\n[ref]: ./ok.md\n'
   const measure = (input) => {
     const start = performance.now()
@@ -549,6 +590,8 @@ test('scanMarkdownLinks stays fast across adversarial bracket, task-box, code-sp
   const taskLine = measure('[x]a'.repeat(100_000) + '\n\n[x]: ./ok.md\n')
   // Shape 2: >1MB of blank-separated paragraphs with inline code spans and no links
   const codeParagraphs = measure('Paragraph with `code span` text.\n\n'.repeat(35_000))
+  // Shape 2b (Sol R5 A4 / Opus A-P2-1): 250KB dense inline code spans inside ONE paragraph (zero blank lines)
+  const denseSingleParaCode = measure('`a` '.repeat(65_000))
   // Shape 3: 40,000 wikilinks plus a reference definition
   const manyWikilinks = measure('[[note]] '.repeat(40_000) + def)
   // Shape 4 (Sol P1 A1): malformed angle-bracket reference definitions missing `>`
@@ -558,27 +601,33 @@ test('scanMarkdownLinks stays fast across adversarial bracket, task-box, code-sp
   const unclosedFrag = measure('[a](#x'.repeat(200_000))
   const unclosedFragSpaced = measure('[a](#x y'.repeat(150_000))
   const periodicFrag = measure(('[a](b#x'.repeat(500) + ')').repeat(300))
+  // Shape 6 (Opus R5 A-P1-1): 200,000 valid inline links (must not throw RangeError call-stack overflow)
+  const denseLinks200k = measure('[a](b)'.repeat(200_000))
 
   assert.equal(largeBrackets.count, 0)
   assert.equal(largeMixed.count, 0)
   assert.equal(taskLine.count, 1)
   assert.equal(codeParagraphs.count, 0)
+  assert.equal(denseSingleParaCode.count, 0)
   assert.equal(manyWikilinks.count, 40_000)
   assert.equal(unclosedAngles.count, 0)
   assert.equal(unclosedDest.count, 0)
   assert.equal(unclosedFrag.count, 0)
   assert.equal(unclosedFragSpaced.count, 0)
   assert.equal(periodicFrag.count, 300)
+  assert.equal(denseLinks200k.count, 200_000)
   assert.ok(largeBrackets.elapsedMs < 1000, `brackets too slow: ${largeBrackets.elapsedMs}ms`)
   assert.ok(largeMixed.elapsedMs < 1000, `mixed brackets too slow: ${largeMixed.elapsedMs}ms`)
   assert.ok(taskLine.elapsedMs < 1500, `single-line [x]a too slow: ${taskLine.elapsedMs}ms`)
   assert.ok(codeParagraphs.elapsedMs < 2000, `code-span paragraphs too slow: ${codeParagraphs.elapsedMs}ms`)
+  assert.ok(denseSingleParaCode.elapsedMs < 1500, `single-paragraph dense code spans too slow: ${denseSingleParaCode.elapsedMs}ms`)
   assert.ok(manyWikilinks.elapsedMs < 2000, `40k wikilinks + def too slow: ${manyWikilinks.elapsedMs}ms`)
   assert.ok(unclosedAngles.elapsedMs < 1500, `malformed angle-defs too slow: ${unclosedAngles.elapsedMs}ms`)
   assert.ok(unclosedDest.elapsedMs < 1000, `unclosed inline dest too slow: ${unclosedDest.elapsedMs}ms`)
   assert.ok(unclosedFrag.elapsedMs < 1000, `unclosed inline frag too slow: ${unclosedFrag.elapsedMs}ms`)
   assert.ok(unclosedFragSpaced.elapsedMs < 1000, `unclosed spaced frag too slow: ${unclosedFragSpaced.elapsedMs}ms`)
   assert.ok(periodicFrag.elapsedMs < 1500, `periodic closed frag too slow: ${periodicFrag.elapsedMs}ms`)
+  assert.ok(denseLinks200k.elapsedMs < 3000, `200k inline links too slow: ${denseLinks200k.elapsedMs}ms`)
 })
 
 test('reference-link scanner ignores footnotes, dialogue lines, and task checkboxes while checking empty-alt embeds', (t) => {

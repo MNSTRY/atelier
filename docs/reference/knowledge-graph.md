@@ -277,9 +277,13 @@ names link provenance (`'declared'` vs `'ordinary-link'`).
 Passing `--strict-links` to `atelier graph` or `atelier graph --validate` fails
 closed (exit 1) when local inline Markdown links, reference-style Markdown links,
 or wikilinks report `link-target-unresolved`, `link-target-outside-enrolled-roots`,
-`link-target-ambiguous`, `link-href-malformed`, or `link-source-not-utf8` in the
-same canonical build. Ordinary links must resolve to enrolled documents; non-Markdown
-assets must use embed syntax (`![]()` or `![[]]`). Any unrecognized flag exits 2.
+`link-target-ambiguous`, `link-href-malformed`, `link-source-not-utf8`, or
+`link-exceeds-scanner-limit` in the same canonical build. Ordinary links must
+resolve to enrolled documents; non-Markdown assets must use embed syntax (`![]()`
+or `![[]]`). Scanner bounds are measured in UTF-16 code units (inclusive: 999
+UTF-16 code units for link labels, 4,096 UTF-16 code units for destinations);
+well-formed links exceeding either bound emit `link-exceeds-scanner-limit` rather
+than being silently ignored. Any unrecognized flag exits 2.
 
 ## Projection Rules
 

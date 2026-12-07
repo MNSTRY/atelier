@@ -109,6 +109,70 @@ test('createIngestionStore.plan deduplicates by digest + processor and persists 
       ),
     (err) => err.code === 'INGESTION_MISSING',
   )
+
+  // Sol R5 A3: plan.nonce carries the dd1: companion commitment so missing or
+  // tampered deduplication.json fails closed automatically on status() and deduplication(),
+  // while non-deduplicated plans keep loading normally.
+  assert.ok(dedupPlan.nonce.startsWith('dd1:'))
+  assert.equal(dedupPlan.nonce.length, 36)
+  const companionFile = path.join(dir, '.atelier-local/ingestion/plans', dedupPlan.planId, 'deduplication.json')
+  const savedCompanion = fs.readFileSync(companionFile)
+  fs.unlinkSync(companionFile)
+  assert.throws(
+    () => store.status({ planId: dedupPlan.planId, planDigest: dedupPlan.planDigest }),
+    (err) => err.code === 'INGESTION_MISSING',
+  )
+  assert.throws(
+    () => store.deduplication({ planId: dedupPlan.planId, planDigest: dedupPlan.planDigest }),
+    (err) => err.code === 'INGESTION_MISSING',
+  )
+  // Legacy / non-deduplicated plan still loads fine with no companion
+  assert.equal(store.status({ planId: defaultPlan.planId, planDigest: defaultPlan.planDigest }).items.length, 4)
+
+  // Restore companion -> status() succeeds again; tampering companion -> INGESTION_INTEGRITY
+  fs.writeFileSync(companionFile, savedCompanion)
+  assert.equal(store.status({ planId: dedupPlan.planId, planDigest: dedupPlan.planDigest }).items.length, 3)
+  const tampered = JSON.parse(savedCompanion.toString('utf8'))
+  tampered.duplicateCount = 99
+  fs.writeFileSync(companionFile, JSON.stringify(tampered) + '\n')
+  assert.throws(
+    () => store.status({ planId: dedupPlan.planId, planDigest: dedupPlan.planDigest }),
+    (err) => err.code === 'INGESTION_INTEGRITY',
+  )
+
+  // Oversize companion refuses with INGESTION_LIMIT and leaves NO plan.json on disk
+  // (128 identical sources collapse to 1 plan item -> tiny ~2KB plan.json, while 127
+  // duplicate records carrying ~840-char refs + 128-char IDs exceed 256KB INGESTION_MAX_PLAN_BYTES).
+  // Skip deep-path fixture only on win32 where MAX_PATH is 260 chars.
+  if (process.platform !== 'win32') {
+    const plansDir = path.join(dir, '.atelier-local/ingestion/plans')
+    const beforePlans = new Set(fs.readdirSync(plansDir))
+    const deepSegments = Array.from({ length: 4 }, (_, idx) => `${String(idx).padStart(2, '0')}-${'p'.repeat(182)}`)
+    const hugeDir = path.posix.join('docs', ...deepSegments)
+    fs.mkdirSync(path.join(dir, hugeDir), { recursive: true })
+    const hugeSources = []
+    for (let i = 0; i < 128; i += 1) {
+      const idx = String(i).padStart(3, '0')
+      const rel = `${hugeDir}/dup-${idx}-${'f'.repeat(135)}.txt`
+      fs.writeFileSync(path.join(dir, rel), identical, 'utf8')
+      hugeSources.push({ id: `huge-${idx}-${'i'.repeat(55)}`, ref: rel })
+    }
+    assert.throws(
+      () =>
+        store.plan(
+          {
+            scope: { project: 'studio', activity: 'intake' },
+            purpose: 'Oversize companion check.',
+            budget: { maxInputBytes: 65536, maxOutputBytes: 65536, maxAttempts: 128 },
+            sources: hugeSources,
+          },
+          { deduplicateByDigest: true },
+        ),
+      (err) => err.code === 'INGESTION_LIMIT',
+    )
+    const afterPlans = fs.readdirSync(plansDir).filter((name) => !beforePlans.has(name))
+    assert.deepEqual(afterPlans, [], 'oversize companion must not publish any plan directory or plan.json')
+  }
 })
 
 test('estimateJevTriageBudget computes deduplicated token cost and projected human review queue offline', () => {
