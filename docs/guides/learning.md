@@ -28,9 +28,9 @@ proposal with its scope and exceptions.
 > tracked workspace files, not the private learning journal. Keep a separate
 > private backup of `.atelier-local/learning/`, or pipe
 > `{"workspaceId":"..."}` into `atelier learn export` and store the stdout JSON
-> privately. The CLI has no `import` command; `verifyLearningExportBundle` and
-> `planLearningJournalSync` in `@mnstry/atelier/learning` verify and compare
-> exported archives without activating remote lessons.
+> privately. The CLI has no `import` command; `verifyLearningExportBundle`
+> in `@mnstry/atelier/learning` verifies exported archives (digests, bounds,
+> authority invariants, and full history replay) without activating remote lessons.
 
 ## Records and authority
 

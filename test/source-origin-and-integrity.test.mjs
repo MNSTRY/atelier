@@ -1,18 +1,32 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
-  VALID_SOURCE_ORIGINS,
   buildKnowledgeGraph,
+  scanMarkdownLinks,
+} from '../src/graph/knowledge-graph.mjs'
+import * as stableGraphModule from '../src/graph/graph.mjs'
+import { buildCanonicalGraph } from '../src/graph/graph.mjs'
+import { unresolvedLinkErrors } from '../src/graph/cli-helpers.mjs'
+import {
+  SOURCE_ORIGINS,
+  isValidSourceOrigin,
   edgeLayer,
   resolveNodeOrigin,
   summarizeDiagnostics,
-} from '../src/graph/knowledge-graph.mjs'
-import { buildCanonicalGraph, unresolvedLinkErrors } from '../src/graph/graph.mjs'
+} from '../src/graph-view/index.mjs'
+import {
+  buildRepositoryContribution,
+  validateRepositoryContribution,
+} from '../src/graph/repo-contribution.mjs'
+import { prepareView, withEligibility } from '../src/projection/obsidian/materialize/index.mjs'
 import { createKnowledgeContext } from '../src/knowledge/context.mjs'
+
+const sha256Digest = (buf) => `sha256:${createHash('sha256').update(buf).digest('hex')}`
 import { digest } from '../src/knowledge/plan.mjs'
 import { commandProject, resolveProjectConfig } from '../src/project/config.mjs'
 import { makeSampleProject } from './helpers/sample-project.mjs'
@@ -103,7 +117,24 @@ Calibration note without declared authorship.
     assert.equal(byId.get('studio:summary').origin, 'machine-summary')
     assert.equal(Object.hasOwn(byId.get('studio:unattributed'), 'origin'), false)
     assert.equal(resolveNodeOrigin(byId.get('studio:unattributed')), 'unknown')
-    assert.equal(VALID_SOURCE_ORIGINS.has('human-decision'), true)
+    assert.equal(isValidSourceOrigin('human-decision'), true)
+    assert.equal(Object.isFrozen(SOURCE_ORIGINS), true)
+    assert.equal(SOURCE_ORIGINS.includes('human-decision'), true)
+    assert.deepEqual(
+      Object.keys(stableGraphModule).sort(),
+      [
+        'VALID_AUDIENCES',
+        'VALID_RELATIONS',
+        'buildCanonicalGraph',
+        'buildCanonicalGraphSteps',
+        'buildGraph',
+        'canonicalGraphOptions',
+        'createGraphFileCache',
+        'ignoredSidecarWarnings',
+        'parseFrontmatterYaml',
+        'runGraphCommand',
+      ],
+    )
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -298,6 +329,49 @@ Supersedes earlier lamp calibration guidance.
       supersedingOrigin: 'human-decision',
     },
   ])
+  assert.equal(supFiltered.coverage.staleSupersededWarning, true)
+  assert.equal(supFiltered.coverage.filteredSupersessionsUnlisted, 0)
+
+  // Budget-clamping: >20 filtered supersessions must never throw and must surface unlisted count + stale warning
+  const syntheticNodes = [...graph.nodes]
+  const syntheticEdges = [...graph.edges]
+  for (let i = 0; i < 30; i += 1) {
+    const id = `sample-workspace:superseding-decision-${String(i).padStart(2, '0')}`
+    syntheticNodes.push({
+      id,
+      repo: 'sample-workspace',
+      path: `content/sup-${i}.md`,
+      extension: 'md',
+      title: `Decision ${i}`,
+      summary: 'Supersedes owner doc.',
+      tags: ['concept:calibration'],
+      status: 'active',
+      audience: 'private',
+      origin: 'human-decision',
+      classification: 'classified',
+    })
+    syntheticEdges.push({
+      source: id,
+      target: 'sample-workspace:owner',
+      type: 'supersedes',
+      declared: true,
+    })
+  }
+  const clamped = createKnowledgeContext({
+    project,
+    plan,
+    sha256: planSha256,
+    graph: { ...graph, nodes: syntheticNodes, edges: syntheticEdges },
+    cache,
+    question: 'lamp calibration',
+    mode: 'lexical',
+    maxBytes: 8192,
+    origins: ['human-authored'],
+  })
+  assert.equal(clamped.coverage.staleSupersededWarning, true)
+  assert.ok(clamped.filteredSupersessions.length <= 20)
+  assert.ok(clamped.coverage.filteredSupersessionsUnlisted >= 10)
+  assert.ok(clamped.budget.payloadBytes <= 8192)
 
   assert.throws(
     () =>
@@ -384,10 +458,11 @@ See [ok target][ok-ref], [missing checklist](./missing-checklist.md), and [broke
   })()
   assert.equal(validateStrictRun, 1)
 
-  // Unknown flags exit 2 on both graph and graph --validate
+  // Unknown flags and conflicting --validate --check exit 2
   for (const badArgs of [
     ['graph', '--strick-links', '--project', sample.config],
     ['graph', '--origin', '--project', sample.config],
+    ['graph', '--validate', '--check', '--project', sample.config],
     ['graph', '--validate', '--strick-links', '--project', sample.config],
   ]) {
     let status = 0
@@ -423,4 +498,197 @@ See [ok target][ok-ref].
     cwd: sample.dir,
     stdio: 'pipe',
   })
+})
+
+test('scanMarkdownLinks runs in linear O(n) time on adversarial bracket runs without polynomial backtracking', () => {
+  const def = '\n\n[ref]: ./ok.md\n'
+  const measure = (input) => {
+    const start = performance.now()
+    const links = scanMarkdownLinks(input)
+    return { elapsedMs: performance.now() - start, count: links.length }
+  }
+  const smallBrackets = measure('['.repeat(20_000) + def)
+  const largeBrackets = measure('['.repeat(40_000) + def)
+  const largeMixed = measure('[\\'.repeat(20_000) + def)
+  assert.equal(smallBrackets.count, 0)
+  assert.equal(largeBrackets.count, 0)
+  assert.equal(largeMixed.count, 0)
+  assert.ok(largeBrackets.elapsedMs < 250, `expected linear scan (<250ms), got ${largeBrackets.elapsedMs}ms`)
+  assert.ok(largeMixed.elapsedMs < 250, `expected linear scan (<250ms), got ${largeMixed.elapsedMs}ms`)
+})
+
+test('reference-link scanner ignores footnotes, dialogue lines, and task checkboxes while checking empty-alt embeds', (t) => {
+  const sample = makeSampleProject(t)
+  fs.writeFileSync(path.join(sample.dir, 'content/diagram.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/notes.md'),
+    `---
+title: Field Notes
+summary: Exercises footnotes, dialogue, task lists, and empty-alt embeds.
+kg:
+  id: sample-workspace:notes
+  type: guide
+  status: active
+  audience: private
+---
+
+# Field Notes
+
+Note with footnote[^1] and dialogue reference [Speaker].
+
+- [x] Verify calibration
+- [ ] Log follow-up
+
+Embed valid asset: ![](./diagram.png) and ![][valid-img].
+Embed missing asset: ![](./missing-inline.png) and ![][missing-img].
+
+[^1]: See the appendix for details.
+[Speaker]: I think this works without being a link.
+[x]: ./not-a-task-link.md
+[valid-img]: ./diagram.png "Valid diagram"
+[missing-img]: ./missing-ref.png
+`,
+  )
+
+  const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+  const errors = unresolvedLinkErrors(project)
+  assert.equal(errors.length, 2, `expected only the 2 missing embeds, got:\n${errors.join('\n')}`)
+  assert.ok(errors.some((e) => e.includes('missing-inline.png')))
+  assert.ok(errors.some((e) => e.includes('missing-ref.png')))
+  assert.equal(errors.some((e) => e.includes('See') || e.includes('I') || e.includes('not-a-task-link')), false)
+})
+
+test('reference link used twice preserves range containment in repository contributions and Obsidian materialization', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-ref-consumers-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const repoDir = path.join(root, 'alpha')
+  fs.mkdirSync(repoDir, { recursive: true })
+  execFileSync('git', ['-C', repoDir, 'init', '--quiet'])
+  execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Synthetic Builder'])
+  execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'builder@example.invalid'])
+
+  const targetBytes = Buffer.from(`---
+title: Target Record
+summary: Linked twice by shared reference definition.
+kg:
+  id: alpha:target
+  type: document
+  status: active
+  audience: team
+---
+
+# Target Record
+`)
+  const sourceBytes = Buffer.from(`---
+title: Source Record
+summary: References target twice via one definition.
+kg:
+  id: alpha:source
+  type: document
+  status: active
+  audience: team
+---
+
+# Source Record
+
+First mention [first][shared] and second mention [second][shared].
+
+[shared]: ./target.md
+`)
+  fs.writeFileSync(path.join(repoDir, 'target.md'), targetBytes)
+  fs.writeFileSync(path.join(repoDir, 'source.md'), sourceBytes)
+  execFileSync('git', ['-C', repoDir, 'add', '.'])
+  execFileSync('git', ['-C', repoDir, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Fixture'])
+
+  // 1. Repository contribution validator accepts the repeated reference link
+  const contribution = buildRepositoryContribution({
+    name: 'alpha',
+    path: repoDir,
+    identity: { provider: 'github', id: '9001' },
+  })
+  const validation = validateRepositoryContribution(contribution)
+  assert.equal(validation.ok, true, validation.errors.join(', '))
+  assert.equal(contribution.ordinaryLinks.length, 1)
+  const linkLoc = contribution.ordinaryLinks[0].provenance.locator
+  assert.ok(linkLoc.targetRange.start >= linkLoc.range.start && linkLoc.targetRange.end <= linkLoc.range.end)
+
+  // 2. Obsidian materializer rewrites the shared definition once without link-offsets-unavailable or link-overlap
+  fs.writeFileSync(
+    path.join(root, 'atelier.project.json'),
+    JSON.stringify({
+      schema: 'mnstry.atelier-project-config@v1',
+      name: 'ref-consumer-fixture',
+      roots: { workspace: '.', repoOps: '.' },
+      graph: { repoAccessPath: 'repo-access.v1.json', outputPath: 'atelier-output/knowledge.graph.json' },
+      projection: { outputRoot: 'atelier-output', readinessPath: 'atelier-output/atelier-readiness.json' },
+      repos: [{ name: 'alpha', path: 'alpha', readBoundary: 'team' }],
+    }),
+  )
+  fs.writeFileSync(
+    path.join(root, 'repo-access.v1.json'),
+    JSON.stringify({
+      schema: 'mnstry.atelier-repo-access@v1',
+      defaultReadBoundary: 'team',
+      repos: { alpha: { readBoundary: 'team' } },
+    }),
+  )
+  const project = resolveProjectConfig({ argv: [`--project=${path.join(root, 'atelier.project.json')}`], cwd: root })
+  const canonical = withEligibility(buildCanonicalGraph(project), () => true)
+  assert.equal(canonical.ok, true, canonical.errors.join('\n'))
+  const filesByKey = new Map([
+    ['alpha/target.md', targetBytes],
+    ['alpha/source.md', sourceBytes],
+  ])
+  const readSource = (repoId, rel) => filesByKey.get(`${repoId}/${rel}`)
+  const snapshot = {
+    document: {
+      schema: 'atelier-obsidian-source-snapshot/v1',
+      snapshotId: 'snap-ref-1',
+      workspaceId: 'ws-ref-test',
+      capturedAt: '2026-01-05T10:00:00Z',
+      readConsistency: 'single-read',
+      graphPin: {
+        graphDigest: sha256Digest(Buffer.from(JSON.stringify([canonical.nodes, canonical.edges]))),
+        nodeCount: canonical.nodes.length,
+        edgeCount: canonical.edges.length,
+      },
+      versions: { source: '1', config: '1', emitter: '1.0.0' },
+      repositories: [
+        {
+          repoId: 'alpha',
+          head: null,
+          dirty: false,
+          files: canonical.nodes.map((n) => ({
+            path: n.path,
+            rawDigest: sha256Digest(readSource('alpha', n.path)),
+            byteLength: readSource('alpha', n.path).length,
+          })),
+        },
+      ],
+    },
+    graph: canonical,
+    readSource,
+  }
+  const profile = {
+    schema: 'atelier-obsidian-corpus-profile/v1',
+    workspaceId: 'ws-ref-test',
+    repositories: [{ repoId: 'alpha', root: 'repos/alpha', enrollment: 'enrolled' }],
+    audience: { allow: ['team'] },
+  }
+  const scope = {
+    schema: 'atelier-obsidian-scope/v1',
+    scopeId: 'scope-full',
+    mode: 'full',
+    selector: { all: true },
+  }
+  const prepared = prepareView({
+    snapshot,
+    profile,
+    scope,
+    clock: () => '2026-01-05T10:00:00Z',
+  })
+  const sourceNote = prepared.manifest.notes.find((n) => n.nodeId === 'alpha:source')
+  assert.ok(sourceNote)
+  const emitted = prepared.files.find((f) => f.path === sourceNote.path).bytes.toString('utf8')
+  assert.match(emitted, /\[shared\]:/)
 })

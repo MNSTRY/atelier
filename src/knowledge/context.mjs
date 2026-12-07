@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { openRegularFileNoFollow } from '../project/private-state.mjs'
-import { VALID_SOURCE_ORIGINS, resolveNodeOrigin } from '../graph/knowledge-graph.mjs'
+import { isValidSourceOrigin, resolveNodeOrigin } from '../graph/knowledge-graph.mjs'
 import { contextEligible, digest } from './plan.mjs'
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
@@ -64,7 +64,7 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
   let originFilter = null
   let normalizedOrigins = null
   if (origins !== null) {
-    if (!Array.isArray(origins) || !origins.length || !origins.every(o => typeof o === 'string' && VALID_SOURCE_ORIGINS.has(o))) {
+    if (!Array.isArray(origins) || !origins.length || !origins.every(o => isValidSourceOrigin(o))) {
       throw new Error('origins must be a non-empty list of valid source origins')
     }
     originFilter = new Set(origins)
@@ -138,7 +138,7 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
     ...(normalizedOrigins ? { filteredSupersessions: [] } : {}),
     coverage: {
       eligible: eligible.length,
-      ...(normalizedOrigins ? { filteredByOrigin } : {}),
+      ...(normalizedOrigins ? { filteredByOrigin, filteredSupersessionsUnlisted: 0, staleSupersededWarning: false } : {}),
       candidates: candidates.size,
       omitted: 0,
       unreadable: 0,
@@ -191,7 +191,7 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
   }
   if (normalizedOrigins) {
     const selectedIds = new Set(packet.sources.map(s => s.id))
-    packet.filteredSupersessions = graph.edges
+    const allFilteredSupersessions = graph.edges
       .filter(e => e.declared && e.type === 'supersedes' && selectedIds.has(e.target) && allEligibleById.has(e.source) && !eligibleById.has(e.source))
       .map(e => ({
         supersededId: e.target,
@@ -199,6 +199,16 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
         supersedingOrigin: resolveNodeOrigin(allEligibleById.get(e.source)),
       }))
       .sort((a, b) => compare(a.supersededId, b.supersededId) || compare(a.supersedingId, b.supersedingId))
+    packet.coverage.staleSupersededWarning = allFilteredSupersessions.length > 0
+    for (const entry of allFilteredSupersessions) {
+      if (packet.filteredSupersessions.length < 20) {
+        packet.filteredSupersessions.push(entry)
+        updateSize()
+        if (bytes(packet) <= maxBytes) continue
+        packet.filteredSupersessions.pop()
+      }
+      packet.coverage.filteredSupersessionsUnlisted++
+    }
   }
   packet.status = packet.sources.length ? 'evidence-selected' : 'needs-evidence'
   updateSize()

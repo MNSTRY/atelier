@@ -1,5 +1,6 @@
 import {
-  VALID_SOURCE_ORIGINS,
+  SOURCE_ORIGINS,
+  isValidSourceOrigin,
   edgeLayer,
   resolveNodeOrigin,
   summarizeDiagnostics,
@@ -37,7 +38,7 @@ export function filterGraphByOriginAndLayer(
 ) {
   let originSet = null
   if (origins !== null) {
-    if (!Array.isArray(origins) || !origins.length || !origins.every((o) => VALID_SOURCE_ORIGINS.has(o))) {
+    if (!Array.isArray(origins) || !origins.length || !origins.every((o) => isValidSourceOrigin(o))) {
       throw new Error('origins must be a non-empty list of valid source origins')
     }
     originSet = new Set(origins)
@@ -78,7 +79,7 @@ export function filterGraphByOriginAndLayer(
  * unified review inbox for diagnostics and pending lesson proposals.
  */
 export function buildAtlasSummary({ nodes = [], edges = [], diagnostics = [], pendingProposals = [] } = {}) {
-  const byOrigin = Object.fromEntries([...VALID_SOURCE_ORIGINS].map((origin) => [origin, 0]))
+  const byOrigin = Object.fromEntries(SOURCE_ORIGINS.map((origin) => [origin, 0]))
   for (const node of nodes) {
     byOrigin[resolveNodeOrigin(node)] += 1
   }

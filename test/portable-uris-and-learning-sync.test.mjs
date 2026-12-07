@@ -8,7 +8,6 @@ import { createPortableUriResolver } from '../src/runtime/path-labels.mjs'
 import {
   createLearningStore,
   learningDigest,
-  planLearningJournalSync,
   verifyLearningExportBundle,
 } from '../src/learning/store.mjs'
 
@@ -63,11 +62,21 @@ test('createPortableUriResolver round-trips paths across POSIX, Windows drive, a
   assert.throws(() => win.fromPortableUri('vault://logs/CON'), /Windows-invalid/)
   assert.throws(() => win.fromPortableUri('vault://logs/nul.txt'), /Windows-invalid/)
   assert.throws(() => win.fromPortableUri('share://archive/COM1.md'), /Windows-invalid/)
+  assert.throws(() => win.fromPortableUri('share://archive/COM0.md'), /Windows-invalid/)
+  assert.throws(() => win.fromPortableUri('share://archive/LPT0'), /Windows-invalid/)
+  assert.throws(() => win.fromPortableUri('share://archive/COM\u00b9.md'), /Windows-invalid/)
+  assert.throws(() => win.fromPortableUri('share://archive/LPT\u00b3.log'), /Windows-invalid/)
+  assert.throws(() => win.fromPortableUri('share://archive/CONIN$.txt'), /Windows-invalid/)
+  assert.throws(() => win.fromPortableUri('share://archive/CONOUT$'), /Windows-invalid/)
   assert.throws(() => win.toPortableUri('D:\\Fixture\\Equipment Vault\\LPT9.log'), /Windows-invalid/)
   assert.throws(() => mac.fromPortableUri('unknown://file.md'), /unknown mount alias/)
+
+  // Whole-component Windows case folding handles length-changing Unicode mappings safely
+  const unicodeWin = createPortableUriResolver({ studio: 'D:\\\u0130stanbul\\Vault' })
+  assert.equal(unicodeWin.toPortableUri('d:\\i\u0307stanbul\\vault\\notes\\day1.md'), 'studio://notes/day1.md')
 })
 
-test('verifyLearningExportBundle and planLearningJournalSync enforce full replay, authority invariants, and divergence detection', (t) => {
+test('verifyLearningExportBundle enforces full replay, authority invariants, byte ceilings, and non-throwing refusal', (t) => {
   const mkWs = (suffix) => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `atelier-learn-sync-${suffix}-`)))
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -125,7 +134,7 @@ test('verifyLearningExportBundle and planLearningJournalSync enforce full replay
   extraKey.unexpected = true
   const extraRes = verifyLearningExportBundle(extraKey)
   assert.equal(extraRes.ok, false)
-  assert.ok(extraRes.errors.some((e) => e.includes('closed export envelope')))
+  assert.ok(extraRes.errors.some((e) => e.includes('closed envelope')))
 
   // Deeply nested snapshot fails closed BEFORE hashing without throwing
   let deep = { leaf: 'x' }
@@ -217,40 +226,56 @@ test('verifyLearningExportBundle and planLearningJournalSync enforce full replay
   forged.digest = learningDigest(forged)
   assert.equal(verifyLearningExportBundle(forged).ok, false)
 
-  // Identical exports are in-sync
-  const inSync = planLearningJournalSync({ localExport: exportA1, remoteExport: exportA1 })
-  assert.equal(inSync.status, 'in-sync')
-  assert.equal(inSync.commonRevision, 1)
-  assert.equal(inSync.authority.autoActivateRemoteLessons, false)
-
-  // Empty remote -> fast-forward-remote
-  const exportB0 = storeB.export()
-  const ffRemote = planLearningJournalSync({ localExport: exportA1, remoteExport: exportB0 })
-  assert.equal(ffRemote.status, 'fast-forward-remote')
-  assert.equal(ffRemote.commonRevision, 0)
-  assert.equal(ffRemote.localOnlyEvents.length, 1)
-
-  // Independent event on B -> diverged
-  storeB.execute(
-    {
-      requestId: 'req-b1',
-      expectedRevision: 0,
-      operation: 'capture',
-      input: {
-        id: 'obs-b1',
-        signal: 'user-correction',
-        text: 'List calibration dates before storage bin numbers.',
-        interpretation: 'explicit',
-        scope: { project: 'invented-garden', activity: 'weekly-review' },
-        source: { ref: 'logs/review-2.md', digest: null },
-      },
+  // Malformed outer envelope with throwing getter or non-string schema returns structured failure (never throws)
+  const getterBundle = {
+    schema: 'mnstry.atelier-learning-export@v1',
+    workspaceId: 'garden-ws',
+    revision: 0,
+    visibility: 'private',
+    authority: { authenticated: false, importedActivation: false, automaticPublication: false },
+    history: [],
+    snapshot: exportA1.snapshot,
+    digest: exportA1.digest,
+  }
+  Object.defineProperty(getterBundle, 'schema', {
+    enumerable: true,
+    get() {
+      throw new Error('getter trap')
     },
-    { actor },
-  )
-  const exportB1 = storeB.export()
-  const diverged = planLearningJournalSync({ localExport: exportA1, remoteExport: exportB1 })
-  assert.equal(diverged.status, 'diverged')
-  assert.equal(diverged.commonRevision, 0)
-  assert.equal(diverged.localOnlyEvents.length, 1)
-  assert.equal(diverged.remoteOnlyEvents.length, 1)
+  })
+  const getterRes = verifyLearningExportBundle(getterBundle)
+  assert.equal(getterRes.ok, false)
+  assert.ok(getterRes.errors.length > 0)
+
+  const symbolSchema = structuredClone(exportA1)
+  symbolSchema.schema = Symbol('bad')
+  const symbolRes = verifyLearningExportBundle(symbolSchema)
+  assert.equal(symbolRes.ok, false)
+  assert.ok(symbolRes.errors.some((e) => e.includes('unexpected export schema')))
+
+  // High-escape control characters expanding 6x in JSON trigger per-event ceiling before serialization
+  const escapedEventBundle = structuredClone(exportA1)
+  escapedEventBundle.history[0].record.text = '\u0001'.repeat(60000) // 60k chars -> 360k JSON bytes > 256 KiB
+  const escapedEventRes = verifyLearningExportBundle(escapedEventBundle)
+  assert.equal(escapedEventRes.ok, false)
+  assert.ok(escapedEventRes.errors.some((e) => e.includes('byte ceiling')))
+
+  // Aggregate snapshot byte ceiling fails closed before hashing
+  const hugeAggSnap = structuredClone(exportA1)
+  const chunkText = 'x'.repeat(200 * 1024)
+  for (let i = 0; i < 180; i += 1) {
+    hugeAggSnap.snapshot.observations.push({ id: `obs-${i}`, text: chunkText })
+  }
+  const hugeAggSnapRes = verifyLearningExportBundle(hugeAggSnap)
+  assert.equal(hugeAggSnapRes.ok, false)
+  assert.ok(hugeAggSnapRes.errors.some((e) => e.includes('aggregate byte ceiling')))
+
+  // Aggregate history byte ceiling fails closed before hashing
+  const hugeAggHist = structuredClone(exportA1)
+  const bigEvent = structuredClone(exportA1.history[0])
+  bigEvent.record.text = 'y'.repeat(220 * 1024)
+  hugeAggHist.history = Array.from({ length: 160 }, () => bigEvent)
+  const hugeAggHistRes = verifyLearningExportBundle(hugeAggHist)
+  assert.equal(hugeAggHistRes.ok, false)
+  assert.ok(hugeAggHistRes.errors.some((e) => e.includes('aggregate learning journal byte ceiling')))
 })

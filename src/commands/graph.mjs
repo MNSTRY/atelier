@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
-import { buildGraphWithInspection, runGraphCommand, validateGraphFlags } from '../graph/graph.mjs'
+import { runGraphCommand } from '../graph/graph.mjs'
+import { buildGraphWithInspection, validateGraphFlags } from '../graph/cli-helpers.mjs'
 import { inspectGraphStructure } from '../graph/structure.mjs'
 import { knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
 import { commandProject } from '../project/config.mjs'

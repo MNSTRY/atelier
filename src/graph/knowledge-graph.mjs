@@ -13,7 +13,11 @@ export const SOURCE_SIDECAR_SCHEMA = 'mnstry.source-sidecar@v1'
 export const DOC_EXTENSIONS = new Set(['.md', '.html', '.pdf', '.docx'])
 export const VALID_RELATION_TYPES = new Set(['related', 'supports', 'supersedes', 'implements', 'depends_on', 'evidences', 'contradicts', 'belongs_to'])
 export const JUDGMENT_RELATION_TYPES = new Set(['evidences', 'contradicts', 'supersedes'])
-export const VALID_SOURCE_ORIGINS = new Set(['human-authored', 'collected-reference', 'machine-summary', 'machine-metadata', 'human-decision', 'unknown'])
+const VALID_SOURCE_ORIGINS_SET = new Set(['human-authored', 'collected-reference', 'machine-summary', 'machine-metadata', 'human-decision', 'unknown'])
+export const SOURCE_ORIGINS = Object.freeze([...VALID_SOURCE_ORIGINS_SET])
+export function isValidSourceOrigin(value) {
+  return typeof value === 'string' && VALID_SOURCE_ORIGINS_SET.has(value)
+}
 export const VALID_STATUSES = new Set(['active', 'draft', 'archived', 'template'])
 export const VALID_KG_TYPES = new Set(['document', 'artifact', 'evidence', 'source', 'index', 'contract', 'guide', 'runbook', 'policy', 'report', 'prototype', 'research', 'decision', 'map', 'manifest', 'html', 'pdf', 'docx'])
 export const VALID_SIDECAR_KG_TYPES = new Set(['html', 'pdf', 'docx', 'artifact', 'evidence', 'source', 'prototype', 'research', 'report', 'manifest'])
@@ -760,11 +764,10 @@ export const LINK_DIAGNOSTIC_CODES = Object.freeze([
   'link-source-not-utf8',
 ])
 
-const MARKDOWN_LINK_RE = /\[[^\]]+\]\(([^)\s#]+)(#[^)]+)?\)/g
 const WIKILINK_RE = /\[\[([^[\]|#^]+)([#^][^[\]|]*)?(?:\|[^[\]]*)?\]\]/g
-const MARKDOWN_REF_DEF_RE = /^ {0,3}\[([^\]\r\n]+)\]:[ \t]*(?:\r?\n[ \t]*)?(?:<([^>\r\n]+)>|([^\s<>]+))/gm
-const MARKDOWN_REF_FULL_RE = /\[([^\]\r\n]+)\]\[([^\]\r\n]*)\]/g
-const MARKDOWN_REF_SHORTCUT_RE = /\[([^\]\r\n]+)\](?!\s*[\[(])/g
+const MAX_LINK_LABEL_LEN = 999
+const MAX_LINK_DEST_LEN = 4096
+const TASK_LIST_PREFIX_RE = /^ {0,3}(?:[-*+]|\d+[.)])[ \t]+$/
 
 function normalizeRefLabel(label) {
   return String(label ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
@@ -774,6 +777,319 @@ function splitHrefAndFragment(rawHref) {
   const hashIdx = rawHref.indexOf('#')
   if (hashIdx === -1) return { href: rawHref, fragment: '' }
   return { href: rawHref.slice(0, hashIdx), fragment: rawHref.slice(hashIdx) }
+}
+
+// Validate optional CommonMark link title after a reference destination (`"..."`,
+// `'...'`, or `(...)`) followed solely by horizontal whitespace until end of line.
+function hasOnlyOptionalTitleToLineEnd(line, from) {
+  let i = from
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1
+  if (i === line.length) return true
+  if (i === from) return false
+  const open = line[i]
+  const close = open === '"' ? '"' : open === "'" ? "'" : open === '(' ? ')' : null
+  if (!close) return false
+  i += 1
+  while (i < line.length) {
+    const ch = line[i]
+    if (ch === '\\' && i + 1 < line.length) {
+      i += 2
+      continue
+    }
+    if (ch === close) {
+      i += 1
+      while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1
+      return i === line.length
+    }
+    i += 1
+  }
+  return false
+}
+
+// Strict O(n) line-by-line CommonMark link reference definition parser.
+// Rejects footnotes (`[^id]: ...`), labels > 999 chars, unescaped inner brackets,
+// and prose/dialogue lines (`[Speaker]: I think...`) with non-title trailing text.
+function parseRefDefinitions(text, skipped, beginsInside) {
+  const refDefs = new Map()
+  const defRanges = []
+  let offset = 0
+  while (offset < text.length) {
+    const lineStart = offset
+    const eol = text.indexOf('\n', lineStart)
+    const nextOffset = eol === -1 ? text.length : eol + 1
+    const rawLineEnd = eol === -1 ? text.length : (text[eol - 1] === '\r' ? eol - 1 : eol)
+    offset = nextOffset
+
+    if (beginsInside(skipped, lineStart)) continue
+    let p = lineStart
+    let indent = 0
+    while (p < rawLineEnd && text[p] === ' ' && indent < 3) {
+      p += 1
+      indent += 1
+    }
+    if (p >= rawLineEnd || text[p] !== '[') continue
+    const defStart = p
+    const labelStart = p + 1
+    const maxLabelEnd = Math.min(rawLineEnd, labelStart + MAX_LINK_LABEL_LEN)
+    let closeBracket = -1
+    let badLabel = false
+    for (let i = labelStart; i < maxLabelEnd; i += 1) {
+      const ch = text[i]
+      if (ch === '\\' && i + 1 < maxLabelEnd) {
+        i += 1
+        continue
+      }
+      if (ch === '[') {
+        badLabel = true
+        break
+      }
+      if (ch === ']') {
+        closeBracket = i
+        break
+      }
+    }
+    if (badLabel || closeBracket === -1 || closeBracket + 1 >= rawLineEnd || text[closeBracket + 1] !== ':') continue
+    const rawLabel = text.slice(labelStart, closeBracket)
+    if (!rawLabel.trim() || rawLabel.trimStart().startsWith('^')) continue
+
+    let destCursor = closeBracket + 2
+    let destLineEnd = rawLineEnd
+    let defEnd = rawLineEnd
+    while (destCursor < destLineEnd && (text[destCursor] === ' ' || text[destCursor] === '\t')) destCursor += 1
+
+    // Allow a single line break between `[label]:` and its destination per CommonMark.
+    if (destCursor === destLineEnd && nextOffset < text.length && !beginsInside(skipped, nextOffset)) {
+      const nextEol = text.indexOf('\n', nextOffset)
+      const nextRawEnd = nextEol === -1 ? text.length : (text[nextEol - 1] === '\r' ? nextEol - 1 : nextEol)
+      let probe = nextOffset
+      while (probe < nextRawEnd && (text[probe] === ' ' || text[probe] === '\t')) probe += 1
+      if (probe < nextRawEnd) {
+        destCursor = probe
+        destLineEnd = nextRawEnd
+        defEnd = nextRawEnd
+        offset = nextEol === -1 ? text.length : nextEol + 1
+      }
+    }
+    if (destCursor >= destLineEnd) continue
+
+    let rawTarget = ''
+    let targetStart = destCursor
+    let afterDest = destCursor
+    if (text[destCursor] === '<') {
+      const closeAngle = text.indexOf('>', destCursor + 1)
+      if (closeAngle === -1 || closeAngle >= destLineEnd) continue
+      rawTarget = text.slice(destCursor + 1, closeAngle)
+      if (!rawTarget || rawTarget.includes('<') || rawTarget.length > MAX_LINK_DEST_LEN) continue
+      targetStart = destCursor + 1
+      afterDest = closeAngle + 1
+    } else {
+      let end = destCursor
+      while (end < destLineEnd) {
+        const ch = text[end]
+        const code = ch.charCodeAt(0)
+        if (ch === ' ' || ch === '\t' || code < 0x20 || ch === '<' || ch === '>') break
+        end += 1
+      }
+      if (end === destCursor || end - destCursor > MAX_LINK_DEST_LEN) continue
+      if (end < destLineEnd && text[end] !== ' ' && text[end] !== '\t') continue
+      rawTarget = text.slice(destCursor, end)
+      targetStart = destCursor
+      afterDest = end
+    }
+
+    const destLineSlice = text.slice(afterDest, destLineEnd)
+    if (!hasOnlyOptionalTitleToLineEnd(destLineSlice, 0)) continue
+
+    defRanges.push([defStart, defEnd])
+    const key = normalizeRefLabel(rawLabel)
+    if (!key || refDefs.has(key)) continue
+    const { href, fragment } = splitHrefAndFragment(rawTarget)
+    if (!href) continue
+    refDefs.set(key, {
+      href,
+      fragment,
+      defRange: { start: defStart, end: defEnd },
+      targetRange: { start: targetStart, end: targetStart + href.length },
+    })
+  }
+  return { refDefs, defRanges }
+}
+
+// Strict O(n) forward scanner for inline Markdown links `[label](href)` and embeds
+// `![alt](href)` / `![](href)`. Bounds label and destination lengths to avoid any
+// polynomial backtracking on adversarial bracket runs.
+function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overlaps) {
+  const inlineLinks = []
+  const inlineRanges = []
+  let cursor = 0
+  let floor = 0
+  while (cursor < text.length) {
+    const mid = text.indexOf('](', cursor)
+    if (mid === -1) break
+    cursor = mid + 2
+
+    const minOpen = Math.max(floor, mid - 1 - MAX_LINK_LABEL_LEN)
+    let open = -1
+    for (let i = mid - 1; i >= minOpen; i -= 1) {
+      const ch = text[i]
+      if (ch === ']' || ch === '\n' || ch === '\r') break
+      if (ch === '[') {
+        open = i
+        break
+      }
+    }
+    floor = mid + 1
+    if (open === -1) continue
+    const embed = open > 0 && text[open - 1] === '!'
+    const labelLength = mid - open - 1
+    if (labelLength === 0 && !embed) continue
+
+    const destStart = mid + 2
+    const maxDestEnd = Math.min(text.length, destStart + MAX_LINK_DEST_LEN)
+    let closeParen = -1
+    let validDest = true
+    for (let i = destStart; i < maxDestEnd; i += 1) {
+      const ch = text[i]
+      if (ch === ')') {
+        closeParen = i
+        break
+      }
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+        validDest = false
+        break
+      }
+    }
+    if (!validDest || closeParen === -1 || closeParen === destStart) continue
+    const rawDest = text.slice(destStart, closeParen)
+    const { href, fragment } = splitHrefAndFragment(rawDest)
+    if (!href) continue
+
+    const end = closeParen + 1
+    if (beginsInside(skipped, open) || overlaps(wikiRanges, open, end)) continue
+    inlineRanges.push([open, end])
+    inlineLinks.push({
+      syntax: 'markdown',
+      embed,
+      href,
+      fragment,
+      range: { start: open, end },
+      targetRange: { start: destStart, end: destStart + href.length },
+    })
+  }
+  return { inlineLinks, inlineRanges }
+}
+
+// Strict O(n) forward scanner for reference-style Markdown link uses (`[text][ref]`,
+// `![][ref]`, `[ref][]`, `[ref]`). Emits at most one occurrence per referenced
+// definition anchored at the definition's own `range` and `targetRange` so
+// `targetRange` always lies inside `range` and downstream rewriters update shared
+// definitions once without overlapping byte edits.
+function scanReferenceMarkdownLinks(text, skipped, consumed, refDefs, beginsInside, overlaps) {
+  if (refDefs.size === 0) return []
+  const usedDefs = new Map()
+  const recordUse = (refKey, embed) => {
+    if (!refDefs.has(refKey)) return
+    let uses = usedDefs.get(refKey)
+    if (!uses) {
+      uses = []
+      usedDefs.set(refKey, uses)
+    }
+    uses.push({ embed })
+  }
+
+  let cursor = 0
+  let prevClose = -1
+  while (cursor < text.length) {
+    const close = text.indexOf(']', cursor)
+    if (close === -1) break
+    cursor = close + 1
+
+    const minOpen = Math.max(prevClose + 1, close - 1 - MAX_LINK_LABEL_LEN)
+    let open = -1
+    for (let i = close - 1; i >= minOpen; i -= 1) {
+      const ch = text[i]
+      if (ch === ']' || ch === '\n' || ch === '\r') break
+      if (ch === '[') {
+        open = i
+        break
+      }
+    }
+    prevClose = close
+    if (open === -1) continue
+
+    const embed = open > 0 && text[open - 1] === '!'
+    const label1 = text.slice(open + 1, close)
+
+    // Full (`[text][ref]`, `![][ref]`) or collapsed (`[ref][]`) reference link.
+    if (text[close + 1] === '[') {
+      const maxSecond = Math.min(text.length, close + 2 + MAX_LINK_LABEL_LEN)
+      let close2 = -1
+      for (let i = close + 2; i < maxSecond; i += 1) {
+        const ch = text[i]
+        if (ch === '[' || ch === '\n' || ch === '\r') break
+        if (ch === ']') {
+          close2 = i
+          break
+        }
+      }
+      if (close2 !== -1) {
+        const label2 = text.slice(close + 2, close2)
+        const hasLabel1 = label1.trim().length > 0
+        const hasLabel2 = label2.trim().length > 0
+        if (hasLabel1 || (embed && hasLabel2)) {
+          const refKey = normalizeRefLabel(hasLabel2 ? label2 : label1)
+          const useStart = open
+          const useEnd = close2 + 1
+          if (!beginsInside(skipped, useStart) && !overlaps(consumed, useStart, useEnd) && refDefs.has(refKey)) {
+            recordUse(refKey, embed)
+            cursor = close2 + 1
+            prevClose = close2
+            continue
+          }
+        }
+      }
+    }
+
+    // Shortcut reference (`[ref]`, `![ref]`).
+    if (!label1.trim()) continue
+    let look = close + 1
+    while (look < text.length && (text[look] === ' ' || text[look] === '\t')) look += 1
+    if (text[look] === '[' || text[look] === '(') continue
+
+    // Ignore GFM task-list checkboxes (`- [ ]`, `- [x]`, `1. [X]`).
+    if (!embed && (label1 === ' ' || label1 === 'x' || label1 === 'X')) {
+      const lineBreak = text.lastIndexOf('\n', open - 1)
+      const linePrefix = text.slice(lineBreak + 1, open)
+      const after = text[close + 1]
+      if (
+        TASK_LIST_PREFIX_RE.test(linePrefix) &&
+        (after === undefined || after === ' ' || after === '\t' || after === '\r' || after === '\n')
+      ) {
+        continue
+      }
+    }
+
+    const refKey = normalizeRefLabel(label1)
+    const useStart = open
+    const useEnd = close + 1
+    if (!beginsInside(skipped, useStart) && !overlaps(consumed, useStart, useEnd) && refDefs.has(refKey)) {
+      recordUse(refKey, embed)
+    }
+  }
+
+  const emitted = []
+  for (const [refKey, uses] of usedDefs) {
+    const def = refDefs.get(refKey)
+    emitted.push({
+      syntax: 'markdown',
+      embed: uses.every((u) => u.embed),
+      href: def.href,
+      fragment: def.fragment,
+      range: { ...def.defRange },
+      targetRange: { ...def.targetRange },
+    })
+  }
+  return emitted
 }
 
 function frontMatterEnd(text) {
@@ -879,31 +1195,7 @@ export function scanMarkdownLinks(raw) {
   const beginsInside = (ranges, start) => ranges.some(([a, b]) => start >= a && start < b)
   const found = []
   const wikiRanges = []
-  const inlineRanges = []
-  const defRanges = []
-  const refDefs = new Map()
-
-  for (const m of text.matchAll(MARKDOWN_REF_DEF_RE)) {
-    const start = m.index
-    const end = start + m[0].length
-    if (beginsInside(skipped, start)) continue
-    defRanges.push([start, end])
-    const key = normalizeRefLabel(m[1])
-    if (!key || refDefs.has(key)) continue
-    const rawTarget = m[2] ?? m[3] ?? ''
-    if (!rawTarget) continue
-    const { href, fragment } = splitHrefAndFragment(rawTarget)
-    if (!href) continue
-    const targetOffsetInMatch = m[2] !== undefined
-      ? m[0].indexOf(`<${rawTarget}>`) + 1
-      : m[0].lastIndexOf(rawTarget)
-    const targetStart = start + targetOffsetInMatch
-    refDefs.set(key, {
-      href,
-      fragment,
-      targetRange: { start: targetStart, end: targetStart + href.length },
-    })
-  }
+  const { refDefs, defRanges } = parseRefDefinitions(text, skipped, beginsInside)
 
   for (const m of text.matchAll(WIKILINK_RE)) {
     const start = m.index
@@ -920,58 +1212,12 @@ export function scanMarkdownLinks(raw) {
     })
   }
 
-  for (const m of text.matchAll(MARKDOWN_LINK_RE)) {
-    const start = m.index
-    const end = start + m[0].length
-    if (beginsInside(skipped, start) || overlaps(wikiRanges, start, end)) continue
-    inlineRanges.push([start, end])
-    const targetStart = start + m[0].indexOf('](') + 2
-    found.push({
-      syntax: 'markdown',
-      embed: text[start - 1] === '!',
-      href: m[1],
-      fragment: m[2] ?? '',
-      range: { start, end },
-      targetRange: { start: targetStart, end: targetStart + m[1].length },
-    })
-  }
+  const { inlineLinks, inlineRanges } = scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overlaps)
+  found.push(...inlineLinks)
 
   if (refDefs.size > 0) {
-    const refRanges = []
     const consumed = [...wikiRanges, ...inlineRanges, ...defRanges]
-    for (const m of text.matchAll(MARKDOWN_REF_FULL_RE)) {
-      const start = m.index
-      const end = start + m[0].length
-      if (beginsInside(skipped, start) || overlaps(consumed, start, end)) continue
-      const refKey = normalizeRefLabel(m[2] || m[1])
-      const def = refDefs.get(refKey)
-      if (!def) continue
-      refRanges.push([start, end])
-      found.push({
-        syntax: 'markdown',
-        embed: text[start - 1] === '!',
-        href: def.href,
-        fragment: def.fragment,
-        range: { start, end },
-        targetRange: { ...def.targetRange },
-      })
-    }
-    const allConsumed = [...consumed, ...refRanges]
-    for (const m of text.matchAll(MARKDOWN_REF_SHORTCUT_RE)) {
-      const start = m.index
-      const end = start + m[0].length
-      if (beginsInside(skipped, start) || overlaps(allConsumed, start, end)) continue
-      const def = refDefs.get(normalizeRefLabel(m[1]))
-      if (!def) continue
-      found.push({
-        syntax: 'markdown',
-        embed: text[start - 1] === '!',
-        href: def.href,
-        fragment: def.fragment,
-        range: { start, end },
-        targetRange: { ...def.targetRange },
-      })
-    }
+    found.push(...scanReferenceMarkdownLinks(text, skipped, consumed, refDefs, beginsInside, overlaps))
   }
 
   return found.sort((a, b) => a.range.start - b.range.start)
@@ -1303,8 +1549,13 @@ export function uniqueEdges(edges) {
   return result
 }
 
+// Note on the overloaded `origin` field name across graph records:
+// - On a node (`node.origin`, from Markdown `kg.origin`), `origin` names source
+//   provenance from `SOURCE_ORIGINS` (`human-authored`, `collected-reference`, etc.).
+// - On a canonical edge (`edge.origin`), `origin` names link provenance
+//   (`'declared'` for frontmatter relations vs `'ordinary-link'` for body links).
 export function resolveNodeOrigin(node) {
-  return typeof node?.origin === 'string' && VALID_SOURCE_ORIGINS.has(node.origin) ? node.origin : 'unknown'
+  return isValidSourceOrigin(node?.origin) ? node.origin : 'unknown'
 }
 
 export function edgeLayer(edge) {
@@ -1437,7 +1688,7 @@ export function validateKnowledgeGraph(
     if (!VALID_AUDIENCES.has(node.audience)) {
       errors.push(`${node.repo}/${node.path}: invalid or missing kg.audience "${node.audience ?? ''}"`)
     }
-    if (node.origin !== undefined && !VALID_SOURCE_ORIGINS.has(node.origin)) {
+    if (node.origin !== undefined && !VALID_SOURCE_ORIGINS_SET.has(node.origin)) {
       errors.push(`${node.repo}/${node.path}: invalid kg.origin "${node.origin}"`)
     }
     if (!VALID_STATUSES.has(node.status)) errors.push(`${node.repo}/${node.path}: invalid kg.status "${node.status}"`)

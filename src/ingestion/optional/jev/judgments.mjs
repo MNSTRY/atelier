@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {extractSourceDigest} from '../../store.mjs';
+import {extractSourceDigest} from '../../digest.mjs';
 
 // These are adapter limits, not a new knowledge, consent or decision canonical.
 export const LIMITS = Object.freeze({questionsPerRequest: 8, judgments: 128,

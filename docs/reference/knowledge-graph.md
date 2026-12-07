@@ -267,8 +267,12 @@ omitted origins default to `unknown` via `resolveNodeOrigin(node)`.
 records matching the comma-separated origin list (blank entries are refused),
 records the normalized filter in `filters.origins` and `coverage.filteredByOrigin`,
 and reports any eligible `supersedes` edge whose superseding source was excluded
-under `filteredSupersessions`. Non-Markdown v1 sidecars
-(`mnstry.source-sidecar@v1`) remain closed and do not carry `kg.origin`.
+under budget-bounded `filteredSupersessions` (with `coverage.staleSupersededWarning`
+and `coverage.filteredSupersessionsUnlisted` when truncated). Non-Markdown v1
+sidecars (`mnstry.source-sidecar@v1`) remain closed and do not carry `kg.origin`.
+Note that `origin` carries two distinct vocabularies across graph records: node
+`origin` names source provenance (`SOURCE_ORIGINS`), while canonical edge `origin`
+names link provenance (`'declared'` vs `'ordinary-link'`).
 
 Passing `--strict-links` to `atelier graph` or `atelier graph --validate` fails
 closed (exit 1) when local inline Markdown links, reference-style Markdown links,

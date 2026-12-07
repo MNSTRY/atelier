@@ -455,7 +455,7 @@ test('installed workshop revision preserves containment under a linked ancestor'
   assert.equal(result.humanAcceptance, false)
 })
 
-test('ruleIdentity file pins match installed bytes and, when present in Git, exact tree-to-blob membership', () => {
+test('ruleIdentity file pins match installed bytes and exact Git tree-to-blob membership', (t) => {
   const repoRoot = fileURLToPath(new URL('..', import.meta.url))
   for (const pin of ruleIdentity.files) {
     const filePath = path.join(repoRoot, pin.path)
@@ -463,17 +463,25 @@ test('ruleIdentity file pins match installed bytes and, when present in Git, exa
     assert.equal(bytes.length, pin.bytes, `byte length mismatch for ${pin.path}`)
     assert.equal(assessmentDigest(bytes), pin.sha256, `sha256 mismatch for ${pin.path}`)
   }
+  const inGit = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' })
+  if (inGit.status !== 0 || inGit.stdout.trim() !== 'true') {
+    t.diagnostic('skipping git tree-to-blob verification outside a git checkout (packaged install)')
+    return
+  }
+  const shallow = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).trim()
   const hasTree = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.tree}^{tree}`], { stdio: 'ignore' })
-  if (hasTree.status === 0) {
-    const hasCommit = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.commit}^{commit}`], { stdio: 'ignore' })
-    if (hasCommit.status === 0) {
-      const commitTree = execFileSync('git', ['-C', repoRoot, 'rev-parse', `${ruleIdentity.commit}^{tree}`], { encoding: 'utf8' }).trim()
-      assert.equal(commitTree, ruleIdentity.tree, 'ruleIdentity.commit must resolve to ruleIdentity.tree')
-    }
-    for (const pin of ruleIdentity.files) {
-      const entry = execFileSync('git', ['-C', repoRoot, 'ls-tree', ruleIdentity.tree, pin.path], { encoding: 'utf8' }).trim()
-      const treeBlob = entry.split(/\s+/)[2]
-      assert.equal(treeBlob, pin.blob, `tree ${ruleIdentity.tree} must contain pinned blob for ${pin.path}`)
-    }
+  const hasCommit = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.commit}^{commit}`], { stdio: 'ignore' })
+  if (shallow === 'true' && (hasTree.status !== 0 || hasCommit.status !== 0)) {
+    t.diagnostic(`skipping git tree-to-blob verification in shallow clone (missing ${ruleIdentity.commit}/${ruleIdentity.tree})`)
+    return
+  }
+  assert.equal(hasCommit.status, 0, `pinned commit ${ruleIdentity.commit} must exist in full-history checkout`)
+  assert.equal(hasTree.status, 0, `pinned tree ${ruleIdentity.tree} must exist in full-history checkout`)
+  const commitTree = execFileSync('git', ['-C', repoRoot, 'rev-parse', `${ruleIdentity.commit}^{tree}`], { encoding: 'utf8' }).trim()
+  assert.equal(commitTree, ruleIdentity.tree, 'ruleIdentity.commit must resolve to ruleIdentity.tree')
+  for (const pin of ruleIdentity.files) {
+    const entry = execFileSync('git', ['-C', repoRoot, 'ls-tree', ruleIdentity.tree, pin.path], { encoding: 'utf8' }).trim()
+    const treeBlob = entry.split(/\s+/)[2]
+    assert.equal(treeBlob, pin.blob, `tree ${ruleIdentity.tree} must contain pinned blob for ${pin.path}`)
   }
 })

@@ -39,7 +39,7 @@ const RESERVED_URI_SCHEMES = new Set([
   'view-source', 'ws', 'wss',
 ])
 const WINDOWS_ILLEGAL_SEGMENT = /[:*?"<>|\u0000-\u001f]|[ .]$/
-const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(?:\.|$)/i
 
 function isWindowsDrivePath(value) {
   return /^[A-Za-z]:[\\/]/.test(String(value ?? ''))
@@ -64,6 +64,20 @@ function normalizePathForMatch(value, windows) {
   }
   const norm = (windows ? s.replace(/\\/g, '/') : s).replace(/\/+$/, '')
   return norm || (s.startsWith('/') ? '/' : '')
+}
+
+function splitNormalizedPath(normalized, windows) {
+  if (normalized.startsWith('//')) {
+    const parts = normalized.slice(2).split('/').filter(Boolean)
+    return { rootKind: 'unc', rootPrefix: '', segments: parts }
+  }
+  if (windows) {
+    const drive = normalized.slice(0, 2)
+    const rest = normalized.slice(3)
+    return { rootKind: 'drive', rootPrefix: drive.toLowerCase(), segments: rest ? rest.split('/') : [] }
+  }
+  const rest = normalized.replace(/^\/+/, '')
+  return { rootKind: 'posix', rootPrefix: '/', segments: rest ? rest.split('/') : [] }
 }
 
 function validateRelativeSegments(parts, label, { windows = false } = {}) {
@@ -118,22 +132,26 @@ export function createPortableUriResolver(mounts = {}, { allowedAliases = null }
     const unc = isWindowsUncPath(rawRoot)
     const windows = isWindowsDrivePath(rawRoot) || unc
     const normalized = normalizePathForMatch(rawRoot, windows)
-    const rootBody = normalized.startsWith('//')
-      ? normalized.slice(2)
-      : windows
-        ? normalized.slice(3)
-        : normalized.replace(/^\/+/, '')
-    if (rootBody) validateRelativeSegments(rootBody.split('/'), `mount "${alias}"`, { windows })
+    const parsedRoot = splitNormalizedPath(normalized, windows)
+    if (parsedRoot.segments.length) validateRelativeSegments(parsedRoot.segments, `mount "${alias}"`, { windows })
     entries.push({
       alias,
       rawRoot,
       normalized,
       unc,
       windows,
-      comparePrefix: windows ? normalized.toLowerCase() : normalized,
+      rootKind: parsedRoot.rootKind,
+      rootPrefix: parsedRoot.rootPrefix,
+      segments: parsedRoot.segments,
+      compareSegments: windows ? parsedRoot.segments.map((s) => s.toLowerCase()) : parsedRoot.segments,
     })
   }
-  entries.sort((a, b) => b.normalized.length - a.normalized.length || (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0))
+  entries.sort(
+    (a, b) =>
+      b.segments.length - a.segments.length ||
+      b.normalized.length - a.normalized.length ||
+      (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0),
+  )
   const byAlias = new Map(entries.map((entry) => [entry.alias, entry]))
 
   return Object.freeze({
@@ -146,22 +164,28 @@ export function createPortableUriResolver(mounts = {}, { allowedAliases = null }
       }
       const pathIsWindows = isWindowsDrivePath(localPath) || isWindowsUncPath(localPath)
       const norm = normalizePathForMatch(localPath, pathIsWindows)
-      const bodyForCheck = norm.startsWith('//')
-        ? norm.slice(2)
-        : pathIsWindows
-          ? norm.slice(3)
-          : norm.replace(/^\/+/, '')
-      if (bodyForCheck) validateRelativeSegments(bodyForCheck.split('/'), 'localPath', { windows: pathIsWindows })
+      const parsedPath = splitNormalizedPath(norm, pathIsWindows)
+      if (parsedPath.segments.length) validateRelativeSegments(parsedPath.segments, 'localPath', { windows: pathIsWindows })
+      const comparePathSegments = pathIsWindows
+        ? parsedPath.segments.map((s) => s.toLowerCase())
+        : parsedPath.segments
       for (const entry of entries) {
-        if (entry.windows !== pathIsWindows) continue
-        const candidate = entry.windows ? norm.toLowerCase() : norm
-        if (candidate === entry.comparePrefix) return `${entry.alias}://`
-        const prefix = entry.comparePrefix === '/' ? '/' : `${entry.comparePrefix}/`
-        if (candidate.startsWith(prefix)) {
-          const rest = norm.slice(entry.normalized === '/' ? 1 : entry.normalized.length + 1)
-          if (rest) validateRelativeSegments(rest.split('/'), 'localPath', { windows: entry.windows })
-          return `${entry.alias}://${rest}`
+        if (entry.windows !== pathIsWindows || entry.rootKind !== parsedPath.rootKind || entry.rootPrefix !== parsedPath.rootPrefix) {
+          continue
         }
+        if (comparePathSegments.length < entry.compareSegments.length) continue
+        let matched = true
+        for (let i = 0; i < entry.compareSegments.length; i += 1) {
+          if (comparePathSegments[i] !== entry.compareSegments[i]) {
+            matched = false
+            break
+          }
+        }
+        if (!matched) continue
+        const restSegments = parsedPath.segments.slice(entry.segments.length)
+        if (!restSegments.length) return `${entry.alias}://`
+        validateRelativeSegments(restSegments, 'localPath', { windows: entry.windows })
+        return `${entry.alias}://${restSegments.join('/')}`
       }
       return null
     },

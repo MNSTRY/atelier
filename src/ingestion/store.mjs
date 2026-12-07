@@ -9,7 +9,9 @@ import { ensureContainedPrivateDirectory, openRegularFileNoFollow } from '../pro
 import { withPrivateLock, publishPrivateFile, createVerifiedFileSequence, isPendingPrivateWrite } from '../project/durable-state.mjs';
 import { describeIngestionProcessor, extractIngestionEvidence } from './processors.mjs';
 import { ingestionDigest, ingestionJson, validateIngestionValue, INGESTION_MAX_PLAN_BYTES, INGESTION_MAX_EVIDENCE_ITEMS } from './contracts.mjs';
+import { extractSourceDigest, normalizeSha256Digest } from './digest.mjs';
 export { ingestionDigest, validateIngestionValue } from './contracts.mjs';
+export { extractSourceDigest, normalizeSha256Digest } from './digest.mjs';
 
 const schema = kind => `mnstry.atelier-ingestion-${kind}@v1`;
 const STATUS_NAMES = ['pending', 'complete', 'unsupported', 'unavailable', 'failed', 'budget-blocked', 'stale'];
@@ -290,7 +292,8 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
             return { ...source, sourceDigest: current.digest, inputBytes: current.bytes.length, processor, initialStatus: 'pending', reason: 'awaiting-explicit-run' };
           } catch (error) { return { ...source, sourceDigest: null, inputBytes: null, processor, initialStatus: 'unavailable', reason: sourceReason(error) }; }
         }));
-        const items = deduplicateByDigest ? deduplicateSourcesByDigest(rawItems).unique : rawItems;
+        const dedup = deduplicateByDigest ? deduplicateSourcesByDigest(rawItems) : null;
+        const items = dedup ? dedup.unique : rawItems;
         const body = { schema: schema('plan'), workspaceId, createdAt: new Date().toISOString(), nonce: randomUUID(), scope: input.scope, purpose: input.purpose, budget: input.budget, items, census: 'explicit-selection-only', semanticAcceptance: 'pending' };
         const planId = `plan-${ingestionDigest(body).slice(7, 47)}`;
         const plan = valid('plan', { ...body, planId, planDigest: ingestionDigest({ ...body, planId }) });
@@ -298,6 +301,37 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
         if (Buffer.byteLength(bytes) > INGESTION_MAX_PLAN_BYTES) refuse('INGESTION_LIMIT', 'ingestion plan byte ceiling exceeded');
         directory('plans', planId, 'events');
         publishPrivateFile(path.join(directory('plans', planId), 'plan.json'), bytes);
+        if (dedup) {
+          const duplicates = [];
+          for (const group of Object.values(dedup.duplicatesByKey)) {
+            const [kept, ...skipped] = group;
+            for (const dup of skipped) {
+              duplicates.push({
+                duplicateId: dup.id,
+                duplicateRef: dup.ref,
+                keptId: kept.id,
+                keptRef: kept.ref,
+                sourceDigest: dup.sourceDigest,
+                processorId: dup.processor?.id ?? null,
+              });
+            }
+          }
+          const companionBody = {
+            schema: 'mnstry.atelier-ingestion-deduplication@v1',
+            planId: plan.planId,
+            planDigest: plan.planDigest,
+            totalCount: dedup.totalCount,
+            uniqueCount: dedup.uniqueCount,
+            duplicateCount: dedup.duplicateCount,
+            duplicates,
+          };
+          const companion = seal(companionBody);
+          const companionBytes = canonicalize(companion) + '\n';
+          if (Buffer.byteLength(companionBytes) > INGESTION_MAX_PLAN_BYTES) {
+            refuse('INGESTION_LIMIT', 'ingestion deduplication companion byte ceiling exceeded');
+          }
+          publishPrivateFile(path.join(directory('plans', planId), 'deduplication.json'), companionBytes);
+        }
         return plan;
       });
     },
@@ -317,6 +351,29 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
     status(reference) {
       const handle = load(exactRequest(reference, ['planId', 'planDigest']));
       return withIntakeReadScope(intake, () => statusFrom(handle));
+    },
+    deduplication(reference) {
+      const { planId, planDigest } = exactRequest(reference, ['planId', 'planDigest']);
+      load({ planId, planDigest });
+      const file = path.join(directory('plans', planId), 'deduplication.json');
+      if (!fs.existsSync(file)) return null;
+      const record = readJson(file);
+      if (
+        !record ||
+        typeof record !== 'object' ||
+        Array.isArray(record) ||
+        record.schema !== 'mnstry.atelier-ingestion-deduplication@v1' ||
+        record.planId !== planId ||
+        record.planDigest !== planDigest ||
+        typeof record.digest !== 'string'
+      ) {
+        refuse('INGESTION_INTEGRITY', 'stored deduplication companion record is invalid');
+      }
+      const { digest, ...unsealedRecord } = record;
+      if (ingestionDigest(unsealedRecord) !== digest) {
+        refuse('INGESTION_INTEGRITY', 'stored deduplication companion digest mismatch');
+      }
+      return record;
     },
     query(input = {}) {
       const { planId, planDigest, query, limit = 20 } = exactRequest(input, ['planId', 'planDigest', 'query', 'limit']);
@@ -377,30 +434,17 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
 
 export const INGESTION_BATCH_MAX_SOURCES = 128;
 
-// Deduplicate candidate sources by content digest before planning or model triage.
-// Keeps the first source for each unique digest and preserves every duplicate path/id
-// under duplicatesByDigest so each project retains its own ownership and access boundary.
-const VALID_CONTENT_DIGEST = /^(?:sha256:)?([0-9a-f]{64})$/i;
-
-export function normalizeSha256Digest(rawDigest) {
-  if (typeof rawDigest !== 'string') return null;
-  const match = VALID_CONTENT_DIGEST.exec(rawDigest.trim());
-  return match ? `sha256:${match[1].toLowerCase()}` : null;
-}
-
-export function extractSourceDigest(source) {
-  const candidate =
-    typeof source?.sourceDigest === 'string' && source.sourceDigest.trim()
-      ? source.sourceDigest
-      : source?.digest;
-  return normalizeSha256Digest(candidate);
-}
-
+// Deduplicate candidate sources by content digest + compatible processor identity
+// (when processor metadata is present, identical bytes selected under different
+// structural processors such as utf8-lines vs csv-cells are kept separately).
+// Preserves every duplicate path/id under duplicatesByDigest and duplicatesByKey
+// so each project retains its own ownership and access boundary.
 export function deduplicateSourcesByDigest(sources = []) {
   if (!Array.isArray(sources)) refuse('INGESTION_INVALID', 'sources must be an array');
   const seen = new Map();
   const unique = [];
   const duplicatesByDigest = Object.create(null);
+  const duplicatesByKey = Object.create(null);
   let duplicateCount = 0;
   for (const source of sources) {
     const digest = extractSourceDigest(source);
@@ -408,12 +452,16 @@ export function deduplicateSourcesByDigest(sources = []) {
       unique.push(source);
       continue;
     }
-    if (!seen.has(digest)) {
-      seen.set(digest, source);
+    const processorId = typeof source?.processor?.id === 'string' && source.processor.id ? source.processor.id : '';
+    const key = processorId ? `${digest}\u0000${processorId}` : digest;
+    if (!seen.has(key)) {
+      seen.set(key, source);
       unique.push(source);
     } else {
       duplicateCount += 1;
-      if (!duplicatesByDigest[digest]) duplicatesByDigest[digest] = [seen.get(digest)];
+      if (!duplicatesByKey[key]) duplicatesByKey[key] = [seen.get(key)];
+      duplicatesByKey[key].push(source);
+      if (!duplicatesByDigest[digest]) duplicatesByDigest[digest] = [seen.get(key)];
       duplicatesByDigest[digest].push(source);
     }
   }
@@ -423,24 +471,6 @@ export function deduplicateSourcesByDigest(sources = []) {
     duplicateCount,
     unique,
     duplicatesByDigest,
+    duplicatesByKey,
   };
-}
-
-// Split large corpora deterministically into bounded plan chunks (up to 128 items each)
-// without relaxing the per-plan safety ceiling enforced by store.plan() and store.run().
-export function chunkSourcesForPlans(sources = [], { maxPerPlan = INGESTION_BATCH_MAX_SOURCES } = {}) {
-  if (!Array.isArray(sources)) refuse('INGESTION_INVALID', 'sources must be an array');
-  if (!Number.isInteger(maxPerPlan) || maxPerPlan < 1 || maxPerPlan > INGESTION_BATCH_MAX_SOURCES) {
-    refuse('INGESTION_INVALID', `maxPerPlan must be an integer from 1 to ${INGESTION_BATCH_MAX_SOURCES}`);
-  }
-  const chunks = [];
-  for (let offset = 0; offset < sources.length; offset += maxPerPlan) {
-    chunks.push({
-      chunkIndex: chunks.length,
-      offset,
-      count: Math.min(maxPerPlan, sources.length - offset),
-      sources: sources.slice(offset, offset + maxPerPlan),
-    });
-  }
-  return chunks;
 }
