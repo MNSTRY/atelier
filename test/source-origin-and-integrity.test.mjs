@@ -624,8 +624,25 @@ test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments wh
   assert.deepEqual(scanMarkdownLinks('[x][r]\n<!--\n[inside]: ./ignored.md\n-->\n[r]: ./after-multiline-comment.md\n').map((l) => l.href), ['./after-multiline-comment.md'])
   // Sol R9 A9-2: outer link wrapping fragment-only image embed still emits outer link
   assert.deepEqual(scanMarkdownLinks('[![i](#sec)](./after-frag-img.md)\n').map((l) => l.href), ['./after-frag-img.md'])
-  // Sol R9 A9-N1: inline links inside reference-definition titles are ignored
+  // Sol R9 A9-N1 & Opus R10 A10-N4: inline links inside same-line or next-line reference-definition titles are ignored
   assert.deepEqual(scanMarkdownLinks('[x][r]\n\n[r]: ./real.md "see [in-title](./ignored-in-def-title.md)"\n').map((l) => l.href), ['./real.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n[r]: ./real.md\n"see [next-title](./ignored-next-title.md)"\n').map((l) => l.href), ['./real.md'])
+
+  // Sol R10 A10-1 & Opus R10 A10-N1: Setext underlines only close open top-level paragraphs,
+  // never list items, block quotes, type 6/7 HTML blocks, or GFM tables.
+  assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n- item\n${'='.repeat(3)}\n[r]: ./not-after-list.md\n`), [])
+  assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n> quote\n${'='.repeat(3)}\n[r]: ./not-after-quote.md\n`), [])
+  assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n<div>\n${'='.repeat(3)}\n[r]: ./not-after-div.md\n`), [])
+  assert.deepEqual(scanMarkdownLinks(`[x][r]\n\n| a | b |\n|---|---|\n| 1 | 2 |\n${'='.repeat(3)}\n[r]: ./not-after-table-eq.md\n`), [])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n| a | b |\n|---|---|\n| 1 | 2 |\n[r]: ./after-table.md\n').map((l) => l.href), ['./after-table.md'])
+
+  // Sol R10 A10-2: active block ownership between HTML blocks 1–5 and fenced code blocks.
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n<!--\n```js\n-->\n[r]: ./after-comment-fence.md\n').map((l) => l.href), ['./after-comment-fence.md'])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n<!--\n```\n```\n[r]: ./inside-comment-fence.md\n-->\n'), [])
+  assert.deepEqual(scanMarkdownLinks('[x][r]\n\n```md\n<!--\n```\n[r]: ./after-fence-comment.md\n').map((l) => l.href), ['./after-fence-comment.md'])
+
+  // Opus R10 A10-N2: unclosed HTML block indented inside a list item closes when the list item ends.
+  assert.deepEqual(scanMarkdownLinks('- item\n\n  <!-- note\n\n[a][r]\n\n[r]: ./after-list-comment.md\n').map((l) => l.href), ['./after-list-comment.md'])
 })
 
 test('strict links enforce angle-escaped destinations, unescaped reference destinations, and outer links wrapping images (Sol R7 A7-2/A7-3)', (t) => {
@@ -670,9 +687,17 @@ kg:
 - [b][after-setext]
 - [c][after-comment]
 - [d][after-inline-code]
+- [e][after-list-eq]
+- [f][after-quote-eq]
+- [g][after-div-eq]
+- [h][after-table-eq]
+- [i][after-comment-unclosed-fence]
+- [j][inside-comment-paired-fence]
+- [k][after-list-unclosed-comment]
 
 [rel]: ./release\\(1\\).md "title with [ignored](./ignored-def-title.md)"
 [rel-hash]: ./release\\(1\\).md\\#section
+"next-line title with [ignored](./ignored-nextline-def-title.md)"
 [missing-ref]: ./missing-ref-badge.md
 
 [incomplete]:
@@ -680,6 +705,41 @@ kg:
 
 \`code\` paragraph
 [after-inline-code]: ./ignored-after-code.md
+
+- list item
+${'='.repeat(3)}
+[after-list-eq]: ./ignored-after-list-eq.md
+
+> quote line
+${'='.repeat(3)}
+[after-quote-eq]: ./ignored-after-quote-eq.md
+
+<div>
+${'='.repeat(3)}
+[after-div-eq]: ./ignored-after-div-eq.md
+
+| a | b |
+|---|---|
+| 1 | 2 |
+${'='.repeat(3)}
+[after-table-eq]: ./ignored-after-table-eq.md
+
+<!--
+\`\`\`js
+-->
+[after-comment-unclosed-fence]: ./missing-after-comment-fence.md
+
+<!--
+\`\`\`
+\`\`\`
+[inside-comment-paired-fence]: ./ignored-inside-comment-fence.md
+-->
+
+- list with unclosed html
+
+  <!-- note
+
+[after-list-unclosed-comment]: ./missing-after-list-comment.md
 
 Setext Heading
 ${'='.repeat(7)}
@@ -691,12 +751,14 @@ ${'='.repeat(7)}
   )
   const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
   const errors = unresolvedLinkErrors(project)
-  assert.equal(errors.length, 5, `expected exactly 5 unresolved link errors, got:\n${errors.join('\n')}`)
+  assert.equal(errors.length, 7, `expected exactly 7 unresolved link errors, got:\n${errors.join('\n')}`)
   assert.ok(errors.some((e) => e.includes('missing>.md')))
   assert.ok(errors.some((e) => e.includes('missing-badge-target.md')))
   assert.ok(errors.some((e) => e.includes('missing-ref-badge.md')))
   assert.ok(errors.some((e) => e.includes('missing-after-setext.md')))
   assert.ok(errors.some((e) => e.includes('missing-after-comment.md')))
+  assert.ok(errors.some((e) => e.includes('missing-after-comment-fence.md')))
+  assert.ok(errors.some((e) => e.includes('missing-after-list-comment.md')))
   assert.equal(
     errors.some(
       (e) =>
@@ -705,7 +767,13 @@ ${'='.repeat(7)}
         e.includes('ignored-literal') ||
         e.includes('ignored-mid-para') ||
         e.includes('ignored-after-code') ||
-        e.includes('ignored-def-title'),
+        e.includes('ignored-def-title') ||
+        e.includes('ignored-nextline-def-title') ||
+        e.includes('ignored-after-list-eq') ||
+        e.includes('ignored-after-quote-eq') ||
+        e.includes('ignored-after-div-eq') ||
+        e.includes('ignored-after-table-eq') ||
+        e.includes('ignored-inside-comment-fence'),
     ),
     false,
   )
@@ -749,17 +817,24 @@ ${'p'.repeat(4200)}
 Trailing prose (ok).
 
 [hidden-ref]: ./ignored-ref-in-overlimit-title.md
+[${overLabel}]: ./ignored-overlimit-refdef-target.md "see [in-def](./ignored-overlimit-refdef-title.md) [[missing-overlimit-wiki]]"
 `,
   )
   const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
   const errors = unresolvedLinkErrors(project)
   const limitErrors = errors.filter((e) => e.includes('link-exceeds-scanner-limit'))
   const unresolvedErrors = errors.filter((e) => e.includes('link-target-unresolved'))
-  assert.equal(limitErrors.length, 5, `expected 5 link-exceeds-scanner-limit errors, got:\n${errors.join('\n')}`)
-  assert.equal(unresolvedErrors.length, 1, `expected 1 unresolved error for leading-space link (and none leaked from over-limit title), got:\n${errors.join('\n')}`)
+  assert.equal(limitErrors.length, 6, `expected 6 link-exceeds-scanner-limit errors, got:\n${errors.join('\n')}`)
+  assert.equal(unresolvedErrors.length, 1, `expected 1 unresolved error for leading-space link (and none leaked from over-limit titles), got:\n${errors.join('\n')}`)
   assert.ok(unresolvedErrors[0].includes('missing-spaced.md'))
   assert.equal(
-    errors.some((e) => e.includes('ignored-in-overlimit-title.md') || e.includes('ignored-ref-in-overlimit-title.md')),
+    errors.some(
+      (e) =>
+        e.includes('ignored-in-overlimit-title.md') ||
+        e.includes('ignored-ref-in-overlimit-title.md') ||
+        e.includes('ignored-overlimit-refdef-title.md') ||
+        e.includes('missing-overlimit-wiki'),
+    ),
     false,
   )
 })
