@@ -482,6 +482,7 @@ test('ruleIdentity file pins match installed bytes, Git blob OIDs, and commit/tr
   // squash fallback while any PR modifying rule-identity.mjs or a pinned file
   // hard-asserts exact commit -> tree -> blob membership.
   let prTouchesPinnedFiles = false
+  let prMergeBaseResolved = false
   if (isPullRequestCi) {
     const watchedPaths = new Set(['src/knowledge-health/rule-identity.mjs', ...ruleIdentity.files.map((p) => p.path)])
     const baseCandidates = []
@@ -497,9 +498,13 @@ test('ruleIdentity file pins match installed bytes, Git blob OIDs, and commit/tr
       if (mb.status !== 0) continue
       const diff = spawnSync('git', ['-C', repoRoot, 'diff', '--name-only', `${mb.stdout.trim()}..HEAD`], { encoding: 'utf8' })
       if (diff.status !== 0) continue
+      prMergeBaseResolved = true
       const changed = diff.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
       prTouchesPinnedFiles = changed.some((file) => watchedPaths.has(file))
       break
+    }
+    if (!prMergeBaseResolved) {
+      t.diagnostic('pull_request CI could not resolve a merge-base candidate; falling back to unconditional byte/SHA-256/blob-OID verification if historical pin objects are absent')
     }
   }
   const hasTree = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.tree}^{tree}`], { stdio: 'ignore' })

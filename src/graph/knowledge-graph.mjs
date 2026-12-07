@@ -879,19 +879,17 @@ function hasOnlyOptionalTitleToLineEnd(line, from) {
 
 // Parse optional inline Markdown link whitespace + CommonMark title (`"..."`,
 // `'...'`, or `(...)`) starting at `from` and ending at the link's closing `)`.
-// Returns the index of the link's closing `)`, or -1 if malformed / over title limit.
+// Returns `{ closeParen, titleOverLimit, endHint }`.
 function findInlineCloseAfterDest(text, from) {
   let i = from
   let sawNewline = false
   let nonSpaceSinceNewline = false
   while (i < text.length) {
     const ch = text[i]
-    if (ch === ' ' || ch === '\t') {
-      i += 1
-    } else if (ch === '\r') {
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
       i += 1
     } else if (ch === '\n') {
-      if (sawNewline && !nonSpaceSinceNewline) return -1
+      if (sawNewline && !nonSpaceSinceNewline) return { closeParen: -1, titleOverLimit: false, endHint: i }
       sawNewline = true
       nonSpaceSinceNewline = false
       i += 1
@@ -899,15 +897,16 @@ function findInlineCloseAfterDest(text, from) {
       break
     }
   }
-  if (i >= text.length) return -1
-  if (text[i] === ')') return i
+  if (i >= text.length) return { closeParen: -1, titleOverLimit: false, endHint: i }
+  if (text[i] === ')') return { closeParen: i, titleOverLimit: false, endHint: i + 1 }
   // A title requires at least one separating whitespace character after the destination.
-  if (i === from) return -1
+  if (i === from) return { closeParen: -1, titleOverLimit: false, endHint: i }
   const open = text[i]
   const close = open === '"' ? '"' : open === "'" ? "'" : open === '(' ? ')' : null
-  if (!close) return -1
+  if (!close) return { closeParen: -1, titleOverLimit: false, endHint: i }
   i += 1
-  const titleLimit = Math.min(text.length, i + MAX_LINK_TITLE_LEN + 1)
+  const titleBodyStart = i
+  const titleLimit = Math.min(text.length, titleBodyStart + MAX_LINK_TITLE_LEN + 1)
   let titleClosed = false
   let tSawNewline = false
   let tNonSpace = false
@@ -918,14 +917,14 @@ function findInlineCloseAfterDest(text, from) {
       i += 2
       continue
     }
-    if (open === '(' && ch === '(') return -1
+    if (open === '(' && ch === '(') return { closeParen: -1, titleOverLimit: false, endHint: i }
     if (ch === close) {
       i += 1
       titleClosed = true
       break
     }
     if (ch === '\n') {
-      if (tSawNewline && !tNonSpace) return -1
+      if (tSawNewline && !tNonSpace) return { closeParen: -1, titleOverLimit: false, endHint: i }
       tSawNewline = true
       tNonSpace = false
     } else if (ch !== '\r' && ch !== ' ' && ch !== '\t') {
@@ -933,7 +932,10 @@ function findInlineCloseAfterDest(text, from) {
     }
     i += 1
   }
-  if (!titleClosed) return -1
+  if (!titleClosed) {
+    const hitLimit = i >= titleBodyStart + MAX_LINK_TITLE_LEN + 1 && i < text.length
+    return { closeParen: -1, titleOverLimit: hitLimit, endHint: i }
+  }
   let aSawNewline = false
   let aNonSpace = false
   while (i < text.length) {
@@ -941,7 +943,7 @@ function findInlineCloseAfterDest(text, from) {
     if (ch === ' ' || ch === '\t' || ch === '\r') {
       i += 1
     } else if (ch === '\n') {
-      if (aSawNewline && !aNonSpace) return -1
+      if (aSawNewline && !aNonSpace) return { closeParen: -1, titleOverLimit: false, endHint: i }
       aSawNewline = true
       aNonSpace = false
       i += 1
@@ -949,7 +951,32 @@ function findInlineCloseAfterDest(text, from) {
       break
     }
   }
-  return i < text.length && text[i] === ')' ? i : -1
+  return i < text.length && text[i] === ')'
+    ? { closeParen: i, titleOverLimit: false, endHint: i + 1 }
+    : { closeParen: -1, titleOverLimit: false, endHint: i }
+}
+
+function isAsciiPunctuation(code) {
+  return (
+    (code >= 0x21 && code <= 0x2f) ||
+    (code >= 0x3a && code <= 0x40) ||
+    (code >= 0x5b && code <= 0x60) ||
+    (code >= 0x7b && code <= 0x7e)
+  )
+}
+
+function unescapeMarkdownDest(raw) {
+  if (!raw.includes('\\')) return raw
+  let out = ''
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] === '\\' && i + 1 < raw.length && isAsciiPunctuation(raw.charCodeAt(i + 1))) {
+      out += raw[i + 1]
+      i += 1
+    } else {
+      out += raw[i]
+    }
+  }
+  return out
 }
 
 function recordLimitViolation(limitViolations, range, detail) {
@@ -957,7 +984,7 @@ function recordLimitViolation(limitViolations, range, detail) {
   limitViolations.push({ range, detail })
 }
 
-// Strict O(n) line-by-line CommonMark link reference definition parser.
+// Bounded line-by-line CommonMark link reference definition parser.
 // Rejects footnotes (`[^id]: ...`), labels > 999 UTF-16 code units, destinations
 // > 4,096 UTF-16 code units (recording bounded strict-mode diagnostics), unescaped
 // inner brackets, and prose/dialogue lines (`[Speaker]: I think...`) with non-title
@@ -1111,13 +1138,13 @@ function parseRefDefinitions(text, skipped, beginsInside, limitViolations) {
   return { refDefs, defRanges }
 }
 
-// Strict O(n) forward scanner for inline Markdown links `[label](href)` and embeds
-// `![alt](href)` / `![](href)`. Supports angle-bracket destinations (`<...>`),
-// balanced parentheses inside unangled destinations (`./guide(2026).md`), and
-// optional CommonMark titles (`"..."`, `'...'`, `(...)`) while using monotone
-// cursors so unclosed constructs never rescan forward bytes. Bounds are inclusive
-// at MAX_LINK_LABEL_LEN (999) and MAX_LINK_DEST_LEN (4096) UTF-16 code units;
-// well-formed over-limit links emit bounded `link-exceeds-scanner-limit` findings.
+// Bounded forward scanner for inline Markdown links `[label](href)` and embeds
+// `![alt](href)` / `![](href)`. Supports surrounding destination whitespace,
+// angle-bracket destinations (`<...>`), balanced parentheses and CommonMark
+// punctuation escapes (`\)`) inside unangled destinations, and optional titles
+// (`"..."`, `'...'`, `(...)`). Bounds are inclusive at MAX_LINK_LABEL_LEN (999),
+// MAX_LINK_DEST_LEN (4096), and MAX_LINK_TITLE_LEN (1024) UTF-16 code units;
+// well-formed non-fragment links exceeding any bound emit `link-exceeds-scanner-limit`.
 function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overlaps, limitViolations) {
   const inlineLinks = []
   const inlineRanges = []
@@ -1125,10 +1152,28 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
   let floor = 0
   let nextCloseParen = text.indexOf(')')
   let nextOpenParen = text.indexOf('(')
+  let nextBackslash = text.indexOf('\\')
   let nextHash = text.indexOf('#')
   let nextCloseAngle = text.indexOf('>')
   let nextOpenAngle = text.indexOf('<')
   let nextNewline = text.indexOf('\n')
+  const blankLineRe = /\n[ \t]*\r?\n/g
+  let nextBlankLine = -1
+  let blankScannedTo = 0
+  const findNextBlankLine = (from) => {
+    if (nextBlankLine >= from) return nextBlankLine
+    if (blankScannedTo >= text.length) return -1
+    blankLineRe.lastIndex = Math.max(from, blankScannedTo)
+    const m = blankLineRe.exec(text)
+    if (m) {
+      nextBlankLine = m.index
+      blankScannedTo = m.index + 1
+      return m.index
+    }
+    blankScannedTo = text.length
+    nextBlankLine = -1
+    return -1
+  }
   let nextWs = -1
   let wsScannedTo = 0
   const findNextWs = (from) => {
@@ -1153,14 +1198,35 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
     if (mid === -1) break
     cursor = mid + 2
 
-    const destStart = mid + 2
+    // CommonMark allows horizontal spaces/tabs (and at most one soft line break)
+    // immediately after `(` before the destination.
+    let destStart = mid + 2
+    let leadNewline = false
+    let leadInvalid = false
+    while (destStart < text.length) {
+      const ch = text[destStart]
+      if (ch === ' ' || ch === '\t' || ch === '\r') {
+        destStart += 1
+      } else if (ch === '\n') {
+        if (leadNewline) {
+          leadInvalid = true
+          break
+        }
+        leadNewline = true
+        destStart += 1
+      } else {
+        break
+      }
+    }
+    if (leadInvalid || destStart >= text.length) continue
+
     while (nextCloseParen !== -1 && nextCloseParen < destStart) {
       nextCloseParen = text.indexOf(')', destStart)
     }
     if (nextCloseParen === -1) break
 
     // Scanning backward to monotone `floor` visits each UTF-16 unit at most once
-    // across the entire document, allowing over-limit labels to be diagnosed in O(n).
+    // across the entire document, allowing over-limit labels to be diagnosed cleanly.
     const open = findLinkLabelOpen(text, mid, floor)
     floor = mid + 1
     if (open === -1) continue
@@ -1173,6 +1239,8 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
     let targetEnd = -1
     let closeParen = -1
     let destOverLimit = false
+    let titleOverLimit = false
+    let limitEndHint = -1
 
     if (text[destStart] === '<') {
       const innerStart = destStart + 1
@@ -1190,8 +1258,14 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
       if (nextOpenAngle !== -1 && nextOpenAngle < nextCloseAngle) continue
       const destLen = nextCloseAngle - innerStart
       if (destLen === 0) continue
-      closeParen = findInlineCloseAfterDest(text, nextCloseAngle + 1)
-      if (closeParen === -1) continue
+      const afterDest = findInlineCloseAfterDest(text, nextCloseAngle + 1)
+      if (afterDest.closeParen === -1) {
+        if (!afterDest.titleOverLimit) continue
+        titleOverLimit = true
+        limitEndHint = afterDest.endHint
+      } else {
+        closeParen = afterDest.closeParen
+      }
       targetStart = innerStart
       targetEnd = nextCloseAngle
       destOverLimit = destLen > MAX_LINK_DEST_LEN
@@ -1199,12 +1273,20 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
       while (nextOpenParen !== -1 && nextOpenParen < destStart) {
         nextOpenParen = text.indexOf('(', destStart)
       }
+      while (nextBackslash !== -1 && nextBackslash < destStart) {
+        nextBackslash = text.indexOf('\\', destStart)
+      }
       const ws = findNextWs(destStart)
       const hasOpenBeforeClose = nextOpenParen !== -1 && nextOpenParen < nextCloseParen
       const openInsideDest = hasOpenBeforeClose && (ws === -1 || nextOpenParen < ws)
+      const backslashInsideDest =
+        nextBackslash !== -1 &&
+        nextBackslash < nextCloseParen &&
+        (ws === -1 || nextBackslash < ws)
 
-      if (openInsideDest) {
-        // Balanced parentheses inside an unangled destination (e.g. `./guide(2026).md`).
+      if (openInsideDest || backslashInsideDest) {
+        // Bounded character walk for balanced parentheses (`./guide(2026).md`) and
+        // backslash-escaped punctuation (`./guide\(1\).md`) in unangled destinations.
         let parenDepth = 0
         let i = destStart
         let destEnd = -1
@@ -1212,6 +1294,16 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
         while (i < text.length) {
           const ch = text[i]
           const code = ch.charCodeAt(0)
+          if (ch === '\\' && i + 1 < text.length && isAsciiPunctuation(text.charCodeAt(i + 1))) {
+            i += 2
+            if (i - destStart > MAX_LINK_DEST_LEN) {
+              destOverLimit = true
+              destEnd = i
+              limitEndHint = i
+              break
+            }
+            continue
+          }
           if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
             if (parenDepth > 0) {
               badDest = true
@@ -1239,48 +1331,50 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
             parenDepth -= 1
           }
           i += 1
-          if (i - destStart > MAX_LINK_DEST_LEN + 1) {
+          if (i - destStart > MAX_LINK_DEST_LEN) {
             destOverLimit = true
-            // Bounded scan to see if a closing `)` exists on this line for diagnostic reporting.
-            const diagLimit = Math.min(text.length, destStart + MAX_LINK_DEST_LEN * 2 + 64)
-            while (i < diagLimit) {
-              const c = text[i]
-              if (c === ')' && parenDepth === 0) {
-                closeParen = i
-                destEnd = i
-                break
-              }
-              if (c === '(') parenDepth += 1
-              else if (c === ')') parenDepth -= 1
-              else if (c === '\n' || c === '\r' || c === ' ' || c === '\t') break
-              i += 1
-            }
+            destEnd = i
+            limitEndHint = i
             break
           }
         }
         if (badDest || destEnd <= destStart) continue
-        if (closeParen === -1) {
-          closeParen = findInlineCloseAfterDest(text, destEnd)
-          if (closeParen === -1) continue
+        if (!destOverLimit && closeParen === -1) {
+          const afterDest = findInlineCloseAfterDest(text, destEnd)
+          if (afterDest.closeParen === -1) {
+            if (!afterDest.titleOverLimit) continue
+            titleOverLimit = true
+            limitEndHint = afterDest.endHint
+          } else {
+            closeParen = afterDest.closeParen
+          }
         }
         targetStart = destStart
         targetEnd = destEnd
         if (destEnd - destStart > MAX_LINK_DEST_LEN) destOverLimit = true
       } else if (ws !== -1 && ws < nextCloseParen) {
         // Whitespace occurs before the first `)` — either a destination followed by
-        // an optional CommonMark title (`./guide.md "Title"`, `'Title'`, `(Title)`)
-        // or a `#fragment with spaces` (preserved for backward compatibility).
+        // optional whitespace / CommonMark title (`./guide.md "Title"`, `'Title'`, `(Title)`)
+        // or a single-paragraph `#fragment with spaces` (preserved for compatibility).
         while (nextHash !== -1 && nextHash < destStart) {
           nextHash = text.indexOf('#', destStart)
         }
         const hashBeforeWs = nextHash !== -1 && nextHash < ws
-        const titleClose = ws > destStart ? findInlineCloseAfterDest(text, ws) : -1
-        if (titleClose !== -1) {
+        const afterDest = ws > destStart ? findInlineCloseAfterDest(text, ws) : { closeParen: -1, titleOverLimit: false, endHint: ws }
+        if (afterDest.closeParen !== -1) {
           targetStart = destStart
           targetEnd = ws
-          closeParen = titleClose
+          closeParen = afterDest.closeParen
+          destOverLimit = ws - destStart > MAX_LINK_DEST_LEN
+        } else if (afterDest.titleOverLimit) {
+          targetStart = destStart
+          targetEnd = ws
+          titleOverLimit = true
+          limitEndHint = afterDest.endHint
           destOverLimit = ws - destStart > MAX_LINK_DEST_LEN
         } else if (hashBeforeWs) {
+          const blank = findNextBlankLine(destStart)
+          if (blank !== -1 && blank < nextCloseParen) continue
           targetStart = destStart
           targetEnd = nextCloseParen
           closeParen = nextCloseParen
@@ -1289,7 +1383,7 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
           continue
         }
       } else {
-        // Fast O(1) path: no `(` and no whitespace before `nextCloseParen`.
+        // Fast O(1) path: no `(`, no `\`, and no whitespace before `nextCloseParen`.
         if (nextCloseParen === destStart) continue
         targetStart = destStart
         targetEnd = nextCloseParen
@@ -1298,24 +1392,32 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
       }
     }
 
-    const end = closeParen + 1
+    const end = closeParen !== -1 ? closeParen + 1 : Math.min(text.length, limitEndHint > open ? limitEndHint : targetEnd)
     if (beginsInside(skipped, open) || overlaps(wikiRanges, open, end)) continue
-    if (labelOverLimit || destOverLimit) {
+    if (labelOverLimit || destOverLimit || titleOverLimit) {
+      // Skip fragment-only constructs (`[a](#...)`), which have empty href and are never emitted as links.
+      if (text[targetStart] === '#') continue
       recordLimitViolation(
         limitViolations,
         { start: open, end },
         labelOverLimit
           ? `inline link label exceeds ${MAX_LINK_LABEL_LEN} UTF-16 code unit scanner limit`
-          : `inline link destination exceeds ${MAX_LINK_DEST_LEN} UTF-16 code unit scanner limit`,
+          : destOverLimit
+            ? `inline link destination exceeds ${MAX_LINK_DEST_LEN} UTF-16 code unit scanner limit`
+            : `inline link title exceeds ${MAX_LINK_TITLE_LEN} UTF-16 code unit scanner limit`,
       )
-      cursor = end
-      floor = end
+      if (closeParen !== -1) {
+        cursor = end
+        floor = end
+      }
       continue
     }
 
-    const rawTarget = text.slice(targetStart, targetEnd)
-    const { href, fragment } = splitHrefAndFragment(rawTarget)
-    if (!href) continue
+    const writtenTarget = text.slice(targetStart, targetEnd)
+    const { href: rawHref, fragment: rawFragment } = splitHrefAndFragment(writtenTarget)
+    if (!rawHref) continue
+    const href = unescapeMarkdownDest(rawHref)
+    const fragment = rawFragment ? unescapeMarkdownDest(rawFragment) : ''
     inlineRanges.push([open, end])
     inlineLinks.push({
       syntax: 'markdown',
@@ -1323,7 +1425,7 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
       href,
       fragment,
       range: { start: open, end },
-      targetRange: { start: targetStart, end: targetStart + href.length },
+      targetRange: { start: targetStart, end: targetStart + rawHref.length },
     })
     cursor = end
     floor = end
@@ -1331,7 +1433,7 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
   return { inlineLinks, inlineRanges }
 }
 
-// Strict O(n) forward scanner for reference-style Markdown link uses (`[text][ref]`,
+// Bounded forward scanner for reference-style Markdown link uses (`[text][ref]`,
 // `![][ref]`, `[ref][]`, `[ref]`). Emits at most one occurrence per referenced
 // definition anchored at the definition's own `range` and `targetRange` so
 // `targetRange` always lies inside `range` and downstream rewriters update shared
@@ -1516,33 +1618,33 @@ function unscannedRanges(text) {
   return ranges.sort((a, b) => a[0] - b[0])
 }
 
-// Linear O(n) inline-code scanner across `[from, to)`: carries paragraph blank-line
-// boundaries forward monotonically and matches backtick runs within each paragraph
-// by per-length index cursors so dense single-paragraph spans never scan quadratically.
+// Monotone inline-code scanner across `[from, to)`: advances ONE backtick regex
+// cursor monotonically across the entire segment so backtick-free paragraphs incur
+// zero repeated scans, and matches backtick runs within each paragraph by
+// per-length index cursors so dense single-paragraph spans stay linear.
 function inlineCodeRanges(text, from, to, ranges) {
-  const blankRe = /\n[ \t]*\r?\n/g
   const runRe = /`+/g
-  let paraStart = from
-  while (paraStart < to) {
-    blankRe.lastIndex = paraStart
+  const blankRe = /\n[ \t]*\r?\n/g
+  runRe.lastIndex = from
+  let nextRun = runRe.exec(text)
+  while (nextRun && nextRun.index < to) {
+    blankRe.lastIndex = nextRun.index
     const blank = blankRe.exec(text)
     const paragraphEnd = Math.min(to, blank ? blank.index : text.length)
-    const nextParaStart = blank ? Math.min(to, blank.index + blank[0].length) : to
 
-    runRe.lastIndex = paraStart
     const runs = []
     const byLen = new Map()
-    let m
-    while ((m = runRe.exec(text)) && m.index < paragraphEnd) {
-      const len = m[0].length
+    while (nextRun && nextRun.index < paragraphEnd) {
+      const len = nextRun[0].length
       const idx = runs.length
-      runs.push({ start: m.index, end: m.index + len, len })
+      runs.push({ start: nextRun.index, end: nextRun.index + len, len })
       let list = byLen.get(len)
       if (!list) {
         list = []
         byLen.set(len, list)
       }
       list.push(idx)
+      nextRun = runRe.exec(text)
     }
     if (runs.length >= 2) {
       const cursors = new Map()
@@ -1563,7 +1665,6 @@ function inlineCodeRanges(text, from, to, ranges) {
         }
       }
     }
-    paraStart = nextParaStart
   }
 }
 

@@ -189,8 +189,9 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
     // Plans created with deduplicateByDigest carry a dd1: commitment in plan.nonce;
     // verify the sealed deduplication companion automatically on every restore/load
     // while leaving legacy non-deduplicated plans untouched.
+    let companion = null;
     if (typeof plan.nonce === 'string' && plan.nonce.startsWith(DEDUP_NONCE_PREFIX)) {
-      verifyCompanionFile(planDir, plan, { requireCompanion: true });
+      companion = verifyCompanionFile(planDir, plan, { requireCompanion: true });
     }
     const eventDir = existingDirectory('plans', planId, 'events');
     const names = fs.readdirSync(eventDir).filter(name => !isPendingPrivateWrite(name));
@@ -228,7 +229,7 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
         state.revision = index; state.headDigest = event.digest; return state;
       },
     }));
-    return { plan, state: readers.get(planId)(), eventDir };
+    return { plan, state: readers.get(planId)(), eventDir, companion };
   }
   function append(handle, type, record) {
     const event = seal({ schema: schema('event'), planId: handle.plan.planId, planDigest: handle.plan.planDigest, revision: handle.state.revision + 1, previousDigest: handle.state.headDigest, type, record });
@@ -425,7 +426,13 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
       if (expectedDigest !== null && typeof expectedDigest !== 'string') {
         refuse('INGESTION_INVALID', 'expectedDigest must be a string when provided');
       }
-      const { plan } = load({ planId, planDigest });
+      const { plan, companion } = load({ planId, planDigest });
+      if (companion !== null) {
+        if (expectedDigest !== null && companion.digest !== expectedDigest) {
+          refuse('INGESTION_INTEGRITY', 'stored deduplication companion digest does not match expectedDigest');
+        }
+        return companion;
+      }
       const planDir = existingDirectory('plans', planId);
       return verifyCompanionFile(planDir, plan, { requireCompanion, expectedDigest });
     },
