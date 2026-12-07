@@ -2876,3 +2876,248 @@ kg:
   assert.equal(scanMarkdownLinks('[[a]] '.repeat(20000) + '`').length, 20000)
   assert.ok(performance.now() - t0 < 2000, 'inline HTML delimiter searches and wikilink scans must remain linear')
 })
+
+test('strict links and Obsidian materialization enforce O(1) image-frame deactivation, monotone wikilink backtick cursors, CRLF-safe wikilink ranges, §6.6 declarations, §2.3 NUL handling, lazy type-7 checkboxes, wiki/ref precedence, and escaped targets (Sol R20 1..8, Opus R20-1)', (t) => {
+  const sample = makeSampleProject(t)
+  const runStrictFail = () => {
+    try {
+      execFileSync(process.execPath, [bin, 'graph', '--validate', '--strict-links', '--project', sample.config], {
+        cwd: sample.dir,
+        stdio: 'pipe',
+      })
+      assert.fail('expected strict-links to fail on unresolved Round 21 fixture targets')
+    } catch (err) {
+      assert.equal(err.status, 1)
+      return `${err.stdout?.toString('utf8') ?? ''}\n${err.stderr?.toString('utf8') ?? ''}`
+        .split(/\r?\n/)
+        .filter((line) => line.includes('link-'))
+    }
+  }
+
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/ok.md'),
+    `---
+title: Ok
+summary: Valid target.
+kg:
+  id: sample-workspace:ok-r21
+  type: guide
+  status: active
+  audience: private
+  origin: human-authored
+---
+
+# Ok
+`,
+  )
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/a.md'),
+    `---
+title: A Note
+summary: Enrolled note named a.
+kg:
+  id: sample-workspace:a-r21
+  type: guide
+  status: active
+  audience: private
+  origin: human-authored
+---
+
+# A Note
+`,
+  )
+
+  const body = `---
+title: R21 Fixture
+summary: Exercises Round 20 findings from Sol 6.2 and Opus 5.5.
+kg:
+  id: sample-workspace:r21-fixture
+  type: guide
+  status: active
+  audience: private
+  origin: human-authored
+---
+
+Text <!D[z](./ignored-decl-inner.md)>
+
+Text <!D\`> [z1](./r21-after-decl-tick.md) \`
+
+Text <!1[z2](./r21-not-a-decl.md)>
+
+[nul1](./r21-nul\u0000inline.md)
+
+[rnul]: ./r21-nul\u0000ref.md
+
+[rnul]
+
+[x]: ./r21-lazy-checkbox-ref.md
+[a]: ./r21-inner-ref-beats-adj-wiki.md
+
+- [x]
+<m>
+
+[[a]][]
+
+[[a]][z](./ok.md)
+`
+
+  const expectedMissing = [
+    'r21-after-decl-tick.md',
+    'r21-not-a-decl.md',
+    'r21-nul\uFFFDinline.md',
+    'r21-nul\uFFFDref.md',
+    'r21-lazy-checkbox-ref.md',
+    'r21-inner-ref-beats-adj-wiki.md',
+  ]
+
+  const checkErrors = (label) => {
+    const errors = runStrictFail()
+    const unresolved = errors.filter((e) => e.includes('link-target-unresolved'))
+    assert.equal(
+      unresolved.length,
+      expectedMissing.length,
+      `[${label}] expected ${expectedMissing.length} unresolved errors, got ${unresolved.length}:\n${errors.join('\n')}`,
+    )
+    for (const name of expectedMissing) {
+      assert.ok(
+        unresolved.some((e) => e.includes(name)),
+        `[${label}] expected unresolved error for ${name}, got:\n${errors.join('\n')}`,
+      )
+    }
+    assert.equal(
+      errors.some((e) => e.includes('ignored-')),
+      false,
+      `[${label}] unexpected ignored diagnostic:\n${errors.join('\n')}`,
+    )
+  }
+
+  fs.writeFileSync(path.join(sample.dir, 'content/r21-fixture.md'), body)
+  checkErrors('LF')
+  fs.writeFileSync(path.join(sample.dir, 'content/r21-fixture.md'), body.replace(/\n/g, '\r\n'))
+  checkErrors('CRLF')
+
+  // Verify standalone CR parity on core scanner plus quoted/spaced lazy type-7 vs real checkboxes across LF, CRLF, and CR
+  const crHrefs = new Set(scanMarkdownLinks(body.replace(/\n/g, '\r')).map((x) => x.href))
+  for (const name of expectedMissing) {
+    assert.ok(crHrefs.has(`./${name}`), `[CR] expected ./${name}, got: ${[...crHrefs].join(', ')}`)
+  }
+  assert.equal([...crHrefs].some((h) => h.includes('ignored-')), false, `[CR] unexpected ignored href: ${[...crHrefs].join(', ')}`)
+  for (const [eolName, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r']]) {
+    assert.deepEqual(scanMarkdownLinks(`[x]: ./x.md${eol}${eol}- [x]${eol}<m>${eol}`).map((l) => l.href), ['./x.md'], `[${eolName}] - [x]\\n<m>`)
+    assert.deepEqual(scanMarkdownLinks(`[x]: ./x.md${eol}${eol}> - [x]${eol}> <m>${eol}`).map((l) => l.href), ['./x.md'], `[${eolName}] > - [x]\\n> <m>`)
+    assert.deepEqual(scanMarkdownLinks(`[x]: ./x.md${eol}${eol}- [x] ${eol}<b>${eol}`).map((l) => l.href), ['./x.md'], `[${eolName}] - [x] \\n<b>`)
+    assert.deepEqual(scanMarkdownLinks(`[x]: ./x.md${eol}${eol}> - [x]${eol}>   <m>${eol}`), [], `[${eolName}] > - [x]\\n>   <m> stays checkbox`)
+    assert.deepEqual(scanMarkdownLinks(`[x]: ./x.md${eol}${eol}- [x]${eol}<a@b.c>${eol}`), [], `[${eolName}] - [x]\\n<a@b.c> stays checkbox`)
+    assert.deepEqual(scanMarkdownLinks(`[x]: ./x.md${eol}${eol}- [x]${eol}foo${eol}`), [], `[${eolName}] - [x]\\nfoo stays checkbox`)
+  }
+
+  // Sol R20 #3 & #8: verify CRLF/LF/CR wikilink target ranges and escaped Markdown targets through Obsidian materialization
+  for (const [eolName, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r']]) {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `atelier-r21-mat-${eolName}-`)))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const repoRoot = path.join(root, 'alpha')
+    fs.mkdirSync(repoRoot, { recursive: true })
+    execFileSync('git', ['init', '-q', repoRoot])
+    fs.writeFileSync(
+      path.join(root, 'atelier.project.json'),
+      JSON.stringify({
+        schema: 'mnstry.atelier-project-config@v1',
+        name: `r21-mat-${eolName}`,
+        roots: { workspace: '.', repoOps: '.' },
+        graph: { repoAccessPath: 'repo-access.v1.json', outputPath: 'atelier-output/knowledge.graph.json' },
+        projection: { outputRoot: 'atelier-output', readinessPath: 'atelier-output/atelier-readiness.json' },
+        repos: [{ name: 'alpha', path: 'alpha', readBoundary: 'team' }],
+      }),
+    )
+    fs.writeFileSync(
+      path.join(root, 'repo-access.v1.json'),
+      JSON.stringify({
+        schema: 'mnstry.atelier-repo-access@v1',
+        defaultReadBoundary: 'team',
+        repos: { alpha: { readBoundary: 'team' } },
+      }),
+    )
+    const fmEol = eol === '\r' ? '\n' : eol
+    const targetText = `---${fmEol}title: Target Note${fmEol}summary: Target note.${fmEol}kg:${fmEol}  id: alpha:target${fmEol}  type: guide${fmEol}  status: active${fmEol}  audience: team${fmEol}---${fmEol}${fmEol}# Target Note${eol}`
+    const sourceText = `---${fmEol}title: Source Note${fmEol}summary: Source note.${fmEol}kg:${fmEol}  id: alpha:source${fmEol}  type: guide${fmEol}  status: active${fmEol}  audience: team${fmEol}---${fmEol}${fmEol}See [[target${eol}|my alias]] and [escaped](./target\\.md) and [angled](<./target\\.md>).${eol}`
+    const targetBytes = Buffer.from(targetText, 'utf8')
+    const sourceBytes = Buffer.from(sourceText, 'utf8')
+    fs.writeFileSync(path.join(repoRoot, 'target.md'), targetBytes)
+    fs.writeFileSync(path.join(repoRoot, 'source.md'), sourceBytes)
+
+    // Exact wikilink targetRange covers the full physical line break without splitting CRLF
+    const wikiLinks = scanMarkdownLinks(sourceText).filter((l) => l.syntax === 'wikilink')
+    assert.equal(wikiLinks.length, 1)
+    assert.equal(sourceText.slice(wikiLinks[0].targetRange.start, wikiLinks[0].targetRange.end), `target${eol}`)
+
+    const project = resolveProjectConfig({ argv: [`--project=${path.join(root, 'atelier.project.json')}`], cwd: root })
+    const canonical = withEligibility(buildCanonicalGraph(project), () => true)
+    assert.equal(canonical.ok, true, `[${eolName}] graph build errors: ${canonical.errors.join('\n')}`)
+    const filesByKey = new Map([
+      ['alpha/target.md', targetBytes],
+      ['alpha/source.md', sourceBytes],
+    ])
+    const readSource = (repoId, rel) => filesByKey.get(`${repoId}/${rel}`)
+    const prepared = prepareView({
+      snapshot: {
+        document: {
+          schema: 'atelier-obsidian-source-snapshot/v1',
+          snapshotId: `snap-r21-${eolName}`,
+          workspaceId: 'ws-r21-test',
+          capturedAt: '2026-01-05T10:00:00Z',
+          readConsistency: 'single-read',
+          graphPin: {
+            graphDigest: sha256Digest(Buffer.from(JSON.stringify([canonical.nodes, canonical.edges]))),
+            nodeCount: canonical.nodes.length,
+            edgeCount: canonical.edges.length,
+          },
+          versions: { source: '1', config: '1', emitter: '1.0.0' },
+          repositories: [
+            {
+              repoId: 'alpha',
+              head: null,
+              dirty: false,
+              files: canonical.nodes.map((n) => ({
+                path: n.path,
+                rawDigest: sha256Digest(readSource('alpha', n.path)),
+                byteLength: readSource('alpha', n.path).length,
+              })),
+            },
+          ],
+        },
+        graph: canonical,
+        readSource,
+      },
+      profile: {
+        schema: 'atelier-obsidian-corpus-profile/v1',
+        workspaceId: 'ws-r21-test',
+        repositories: [{ repoId: 'alpha', root: 'repos/alpha', enrollment: 'enrolled' }],
+        audience: { allow: ['team'] },
+      },
+      scope: {
+        schema: 'atelier-obsidian-scope/v1',
+        scopeId: 'scope-full',
+        mode: 'full',
+        selector: { all: true },
+      },
+      clock: () => '2026-01-05T10:00:00Z',
+    })
+    const sourceNote = prepared.manifest.notes.find((n) => n.nodeId === 'alpha:source')
+    assert.ok(sourceNote, `[${eolName}] missing materialized source note`)
+    const emittedText = prepared.files.find((f) => f.path === sourceNote.path).bytes.toString('utf8')
+    assert.equal(/\n\|my alias\]\]/.test(emittedText), false, `[${eolName}] split CRLF left lone LF before |my alias: ${JSON.stringify(emittedText)}`)
+    assert.equal(/\r\|my alias\]\]/.test(emittedText), false, `[${eolName}] stray CR before |my alias: ${JSON.stringify(emittedText)}`)
+    assert.ok(emittedText.includes('|my alias]]'), `[${eolName}] expected alias preserved: ${JSON.stringify(emittedText)}`)
+    assert.ok(emittedText.includes('[escaped]('), `[${eolName}] expected escaped link rewritten: ${JSON.stringify(emittedText)}`)
+    assert.ok(emittedText.includes('[angled](<'), `[${eolName}] expected angled escaped link rewritten: ${JSON.stringify(emittedText)}`)
+  }
+
+  // Sol R20 #1 / Opus R20-1 & Sol R20 #2: linear scaling for unclosed `![` + sibling links/refs and consecutive wikilinks with code-span aliases
+  const t0 = performance.now()
+  assert.deepEqual(scanMarkdownLinks('!['.repeat(32000) + '[]()'.repeat(32000)), [])
+  assert.equal(scanMarkdownLinks('[a]: ./a.md\n\n' + '!['.repeat(32000) + '[a][a] '.repeat(32000)).length, 1)
+  assert.equal(scanMarkdownLinks('[a]: ./a.md\n\n' + '!['.repeat(32000) + '[a] '.repeat(32000)).length, 1)
+  assert.equal(scanMarkdownLinks('[[a|`b`]] '.repeat(32000)).length, 32000)
+  const elapsed = performance.now() - t0
+  assert.ok(elapsed < 2000, `R20 scaling shapes must remain linear, took ${elapsed.toFixed(1)} ms`)
+})

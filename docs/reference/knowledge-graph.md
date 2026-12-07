@@ -318,22 +318,33 @@ destinations, multi-line titles, empty `<>` destinations per CommonMark Example
 200, unangled destinations with balanced parentheses, first-definition label
 reservation before destination-limit filtering, and stopping stripping on
 overlong >999-unit root labels so visible inline links remain scannable).
-Phase 2 runs a single left-to-right pass over each logical inline block using a
-real CommonMark §6.3 bracket stack with O(1)-amortized outer-link deactivation
-and §6.4 image alt-text flattening (so outer links wrapping inline or
-reference-style images emit both, while links/images/wikilinks nested inside a
-resolved image's alt text are suppressed), pre-indexed §6.1 inline code spans,
-strictly block-bounded §6.5 URI/email autolinks and §6.6 inline raw HTML with
-monotone delimiter cursors and attribute failure memoization, strict §6.3 inline
-destinations (angle-bracketed or balanced-parenthesis without unangled spaces,
-including empty `<>` / `()` destinations and quoted/multiline titles across
-container continuations), full/collapsed/shortcut references (rejecting
-whitespace-only second brackets like `[c][\n]`, falling back to shortcuts on
-invalid `(` tails such as `[a](note text)` or `[a](#x y)`, and measuring 999
-logical-char labels after continuation indentation removal), balanced literal
-brackets and nested malformed inner syntax inside outer labels, backslash
-punctuation escapes, and wikilinks (yielding to adjacent Markdown link/reference
-tails and never closing across code spans or inline HTML).
+Phase 2 runs a single left-to-right pass over each logical inline block (mapping
+U+0000 NUL to U+FFFD per CommonMark §2.3 while preserving exact UTF-16 source
+offsets, including full physical LF/CRLF/CR line endings on exclusive endpoints)
+using a real CommonMark §6.3 bracket stack with strictly O(1)-amortized
+outer-link deactivation across both link and image frames and §6.4 image
+alt-text flattening (so outer links wrapping inline or reference-style images
+emit both, while links/images/wikilinks nested inside a resolved image's alt
+text are suppressed), pre-indexed §6.1 inline code spans, strictly
+block-bounded §6.5 URI/email autolinks and §6.6 inline raw HTML (including `<!`
++ ASCII letter declarations per CommonMark 0.31.2) with monotone delimiter
+cursors and attribute failure memoization, strict §6.3 inline destinations
+(angle-bracketed or balanced-parenthesis without unangled spaces, including
+empty `<>` / `()` destinations and quoted/multiline titles across container
+continuations), full/collapsed/shortcut references (rejecting whitespace-only
+second brackets like `[c][\n]`, falling back to shortcuts on invalid `(` tails
+such as `[a](note text)` or `[a](#x y)`, and measuring 999 logical-char labels
+after continuation indentation removal), balanced literal brackets and nested
+malformed inner syntax inside outer labels, backslash punctuation escapes, and
+Obsidian wikilinks (`[[target]]` / `![[target]]`, which take precedence over a
+bare identically named inner shortcut reference `[target]` while yielding to
+adjacent inline link destinations `(...)`, defined reference labels `[ref]`, or
+adjacent `[` constructs when the inner label is a live reference such as
+`[[a]][]` or `[[a]][z](./ok.md)`, and never closing across code spans or inline
+HTML, using monotone speculative backtick cursors). Note on GFM §5.3 task-list
+checkboxes: outdented lazy continuations starting with a standalone type-7 HTML
+tag (`- [x]\n<m>`) do not supply task continuation content, matching `micromark`
+GFM so `[x]` remains checked as a reference link.
 Outside the scanner subset:
 4-space indented code blocks (their link-like text remains scanned to preserve pinned
 pre-existing behavior, though indented code still participates in Phase 1 block

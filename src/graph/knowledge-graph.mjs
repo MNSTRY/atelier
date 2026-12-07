@@ -784,6 +784,7 @@ function normalizeRefLabel(label) {
   // plain `.toUpperCase()` behavior of JS renderers (markdown-it, micromark,
   // commonmark.js), which fold `ı` to `I`.
   const collapsed = String(label ?? '')
+    .replaceAll('\0', '\uFFFD')
     .replace(/[\t\n\r ]+/g, ' ')
     .replace(/^ | $/g, '')
   if (!collapsed.includes('\u0131')) return collapsed.toLowerCase().toUpperCase()
@@ -824,7 +825,7 @@ function decodeAndSplitDest(rawTarget) {
         rawHrefLength: i,
       }
     } else {
-      decodedHref += ch
+      decodedHref += ch === '\0' ? '\uFFFD' : ch
     }
   }
   return { href: decodedHref, fragment: '', rawHrefLength: rawTarget.length }
@@ -925,14 +926,14 @@ function isAsciiPunctuation(code) {
 }
 
 function unescapeMarkdownDest(raw) {
-  if (!raw.includes('\\')) return raw
+  if (!raw.includes('\\') && !raw.includes('\0')) return raw
   let out = ''
   for (let i = 0; i < raw.length; i += 1) {
     if (raw[i] === '\\' && i + 1 < raw.length && isAsciiPunctuation(raw.charCodeAt(i + 1))) {
       out += raw[i + 1]
       i += 1
     } else {
-      out += raw[i]
+      out += raw[i] === '\0' ? '\uFFFD' : raw[i]
     }
   }
   return out
@@ -1704,7 +1705,8 @@ function isParagraphDefOnlyLazyCheck(text, leaf) {
           continue
         }
         const code = ch.charCodeAt(0)
-        if (ch === ' ' || ch === '\t' || code < 0x20 || code === 0x7f) break
+        // CommonMark §2.3 maps U+0000 NUL to U+FFFD rather than treating it as a control character.
+        if (ch === ' ' || ch === '\t' || (code > 0 && code < 0x20) || code === 0x7f) break
         if (ch === '(') {
           parenDepth += 1
         } else if (ch === ')') {
@@ -1951,7 +1953,8 @@ function stripLeadingRefDefs(text, lines, refDefs, seenRefKeys, limitViolations,
           continue
         }
         const code = ch.charCodeAt(0)
-        if (ch === ' ' || ch === '\t' || code < 0x20 || code === 0x7f) break
+        // CommonMark §2.3 maps U+0000 NUL to U+FFFD rather than treating it as a control character.
+        if (ch === ' ' || ch === '\t' || (code > 0 && code < 0x20) || code === 0x7f) break
         if (ch === '(') {
           parenDepth += 1
         } else if (ch === ')') {
@@ -2088,13 +2091,18 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
     ) {
       // GFM §5.3 task-list item: `[ ]`/`[x]`/`[X]` at start of the first
       // paragraph of a list item, followed by whitespace (or EOL) and remaining
-      // non-whitespace paragraph content.
+      // non-whitespace paragraph content. An outdented lazy continuation starting
+      // with a standalone type-7 HTML tag (`- [x]\n<m>`) does not supply task
+      // continuation content under micromark GFM.
       let after = s + 3
+      const hasLine2Content =
+        lines.length > 1 &&
+        !(lines[1].lazy && matchHtmlBlockType6Or7(text.slice(lines[1].rawStart, lines[1].rawEnd), 0, true) === 7)
       if (after === first.rawEnd) {
-        if (lines.length > 1) taskCheckboxOffsets.add(s)
+        if (hasLine2Content) taskCheckboxOffsets.add(s)
       } else if (text[after] === ' ' || text[after] === '\t') {
         while (after < first.rawEnd && (text[after] === ' ' || text[after] === '\t')) after += 1
-        if (after < first.rawEnd || lines.length > 1) {
+        if (after < first.rawEnd || hasLine2Content) {
           taskCheckboxOffsets.add(s)
         }
       }
@@ -2311,6 +2319,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
             indent: p.indent,
             inContainer: ownsContainer || leaf.inContainer,
             reserveIfExcluded: ownsContainer,
+            lazy: !allMatched,
           })
         } else {
           closeUnmatchedForNewBlock()
@@ -2507,6 +2516,7 @@ function scanBlocksAndRefDefs(text, bodyStart, limitViolations) {
           indent: p.indent,
           inContainer: explicitContainer,
           reserveIfExcluded: explicitContainer,
+          lazy: !allMatched,
         })
       } else {
         if (!allMatched) truncateContainers(matched)
@@ -2624,13 +2634,10 @@ function matchInlineHtmlOrAutolinkEnd(buf, pos, limits) {
       const end = findMonotone('nextCdataEnd', ']]>', pos + 9)
       return end !== -1 ? end + 3 : -1
     }
-    let i = pos + 2
-    if (i < limit && isAsciiLetter(buf.charCodeAt(i))) {
-      while (i < limit && isAsciiLetter(buf.charCodeAt(i))) i += 1
-      if (i < limit && (buf[i] === ' ' || buf[i] === '\t' || buf[i] === '\n')) {
-        const gt = findMonotone('nextGt', '>', i + 1)
-        return gt !== -1 ? gt + 1 : -1
-      }
+    // CommonMark 0.31.2 §6.6 declaration: `<!` + ASCII letter + `[^>]*>`.
+    if (pos + 2 < limit && isAsciiLetter(buf.charCodeAt(pos + 2))) {
+      const gt = findMonotone('nextGt', '>', pos + 3)
+      return gt !== -1 ? gt + 1 : -1
     }
     return -1
   }
@@ -3032,6 +3039,9 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
   // Fast skip when block has no link/wikilink openers (`[`): no links can exist here.
   if (buf.indexOf('[') === -1) return
 
+  // CommonMark §2.3 replaces U+0000 NUL with U+FFFD (same 1 UTF-16 code unit, preserving exact offsets).
+  if (buf.includes('\0')) buf = buf.replaceAll('\0', '\uFFFD')
+
   const mapStart = singleSeg
     ? (b) => singleStart + b
     : (b) => {
@@ -3051,7 +3061,29 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
         const offsetInSeg = b - segBufStarts[idx]
         return offsetInSeg <= re - rs ? rs + offsetInSeg : re
       }
-  const mapEnd = (b) => (b > 0 ? mapStart(b - 1) + 1 : mapStart(0))
+  const mapEnd = singleSeg
+    ? (b) => singleStart + b
+    : (b) => {
+        if (b <= 0) return mapStart(0)
+        const last = b - 1
+        let lo = 0
+        let hi = segBufStarts.length - 1
+        let idx = 0
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1
+          if (segBufStarts[mid] <= last) {
+            idx = mid
+            lo = mid + 1
+          } else {
+            hi = mid - 1
+          }
+        }
+        const [rs, re] = segments[idx]
+        const offsetInSeg = last - segBufStarts[idx]
+        if (offsetInSeg < re - rs) return rs + offsetInSeg + 1
+        // Exclusive endpoint after a synthetic `\n` spans the full physical line break (`\r\n`, `\n`, or `\r`).
+        return text[re] === '\r' && text[re + 1] === '\n' ? re + 2 : Math.min(text.length, re + 1)
+      }
 
   // Pre-index all contiguous backtick runs in `buf` once (O(buf.length)) so every
   // §6.1 code-span closing lookup is O(1) amortized while preserving raw `\` inside spans.
@@ -3091,14 +3123,21 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
   // `bracketStack` frames record `emitsCheckpoint` into `blockEmits`. Because
   // bracket pairing is strictly LIFO, every emit created inside `[openPos, pos]`
   // lies at indices `[opener.emitsCheckpoint .. blockEmits.length - 1]`.
-  const bracketStack = [] // { openBracketPos, isImage, active, emitsCheckpoint }
+  // Image frames also carry `belowDeactivated` so `deactivateEnclosingLinks`
+  // visits every link or image frame at most once (strictly O(1) amortized).
+  const bracketStack = [] // { openBracketPos, isImage, active, belowDeactivated, emitsCheckpoint }
   const blockEmits = []
+  let wikiBacktickCursors = null
 
   const deactivateEnclosingLinks = () => {
     for (let k = bracketStack.length - 1; k >= 0; k -= 1) {
-      if (!bracketStack[k].isImage) {
-        if (!bracketStack[k].active) break
-        bracketStack[k].active = false
+      const frame = bracketStack[k]
+      if (frame.isImage) {
+        if (frame.belowDeactivated) break
+        frame.belowDeactivated = true
+      } else {
+        if (!frame.active) break
+        frame.active = false
       }
     }
   }
@@ -3117,6 +3156,8 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
   const hasSpanCrossingWikiClose = (innerStart, closePos) => {
     // Reject a candidate `[[...]]` whose closing `]]` falls inside a CommonMark
     // §6.1 code span or §6.5/§6.6 inline HTML/autolink opened inside the wikilink.
+    // Uses a separate monotone `wikiBacktickCursors` map (since `matchWikilinkAt`
+    // rejects `[`, successive lookahead spans are strictly disjoint and increasing).
     let k = innerStart
     while (k < closePos) {
       const ch = buf[k]
@@ -3130,14 +3171,20 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
         const openLen = runEnd - k
         const list = backtickByLen?.get(openLen)
         if (list) {
-          let c = backtickCursors.get(openLen) ?? 0
+          if (!wikiBacktickCursors) wikiBacktickCursors = new Map()
+          let c = wikiBacktickCursors.get(openLen) ?? 0
           while (c < list.length && list[c] < runEnd) c += 1
           if (c < list.length) {
             const spanEnd = list[c] + openLen
-            if (spanEnd > closePos) return true
+            if (spanEnd > closePos) {
+              wikiBacktickCursors.set(openLen, c)
+              return true
+            }
+            wikiBacktickCursors.set(openLen, c + 1)
             k = spanEnd
             continue
           }
+          wikiBacktickCursors.set(openLen, list.length)
         }
         k = runEnd
         continue
@@ -3169,7 +3216,9 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
       if (limits.nextLt !== -1 && limits.nextLt < closePos) hasSpecial = true
     }
     if (hasSpecial && hasSpanCrossingWikiClose(wStart + 2, closePos)) return -1
-    // Yield to CommonMark inline/full-ref links like `[[literal]](./missing.md)` or `[[literal]][r]`.
+    // Yield to CommonMark inline/full-ref links (`[[literal]](./missing.md)`, `[[literal]][r]`)
+    // and to adjacent `[` constructs when the inner label itself is a live shortcut reference
+    // (`[[a]][]`, `[[a]][z](./ok.md)` per CommonMark Example 559).
     if (buf[wiki.end] === '(' && parseInlineDestAndTitle(buf, wiki.end + 1, limits) !== null) {
       return -1
     }
@@ -3177,6 +3226,10 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
       const ref2 = parseRefLabelAt(buf, wiki.end + 1)
       if (ref2 && ref2.label.trim().length > 0 && seenRefKeys.has(normalizeRefLabel(ref2.label))) {
         return -1
+      }
+      if (wiki.targetEnd === closePos && closePos - (wStart + 2) <= MAX_LINK_LABEL_LEN) {
+        const innerKey = normalizeRefLabel(buf.slice(wStart + 2, closePos))
+        if (innerKey && seenRefKeys.has(innerKey)) return -1
       }
     }
     blockEmits.push({
@@ -3243,7 +3296,7 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
           continue
         }
       }
-      bracketStack.push({ openBracketPos: pos + 1, isImage: true, active: true, emitsCheckpoint: blockEmits.length })
+      bracketStack.push({ openBracketPos: pos + 1, isImage: true, active: true, belowDeactivated: false, emitsCheckpoint: blockEmits.length })
       pos += 2
       continue
     }
