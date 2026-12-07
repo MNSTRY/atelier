@@ -879,16 +879,22 @@ ${'p'.repeat(4200)}
 Trailing prose (ok).
 
 [hidden-ref]: ./ignored-ref-in-overlimit-title.md
-[${overLabel}]: ./ignored-overlimit-refdef-target.md "see [in-def](./ignored-overlimit-refdef-title.md) [[missing-overlimit-wiki]]"
+[over-dest-ref]: ${overDest} "see [in-def](./ignored-overlimit-refdef-title.md) [[missing-overlimit-wiki]]"
+[${overLabel}]: ./ignored-overlimit-refdef-target.md "see [visible-in-overlabel](./missing-visible-in-overlabel.md)"
 `,
   )
   const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
   const errors = unresolvedLinkErrors(project)
   const limitErrors = errors.filter((e) => e.includes('link-exceeds-scanner-limit'))
   const unresolvedErrors = errors.filter((e) => e.includes('link-target-unresolved'))
-  assert.equal(limitErrors.length, 6, `expected 6 link-exceeds-scanner-limit errors, got:\n${errors.join('\n')}`)
-  assert.equal(unresolvedErrors.length, 1, `expected 1 unresolved error for leading-space link (and none leaked from over-limit titles), got:\n${errors.join('\n')}`)
-  assert.ok(unresolvedErrors[0].includes('missing-spaced.md'))
+  assert.equal(limitErrors.length, 7, `expected 7 link-exceeds-scanner-limit errors, got:\n${errors.join('\n')}`)
+  assert.equal(
+    unresolvedErrors.length,
+    2,
+    `expected 2 unresolved errors (leading-space link + visible inline link in rejected >999-label paragraph), got:\n${errors.join('\n')}`,
+  )
+  assert.ok(unresolvedErrors.some((e) => e.includes('missing-spaced.md')))
+  assert.ok(unresolvedErrors.some((e) => e.includes('missing-visible-in-overlabel.md')))
   assert.equal(
     errors.some(
       (e) =>
@@ -2193,4 +2199,198 @@ close\`
   assert.deepEqual(scanMarkdownLinks(`> ${'1. '.repeat(50000)}x\n${'>\n'.repeat(50000)}`), [])
   assert.deepEqual(scanMarkdownLinks(`[a\n${'<custom/>\n'.repeat(50000)}`), [])
   assert.ok(performance.now() - t0 < 2000, 'deep list continuations and quoted blank runs must stay linear')
+})
+
+test('strict links enforce escaped/inline-title code-span precedence, same-container/multiline-title type-7 HTML, paragraph-owned 4-col defs, block/table link barriers, dotless-i folding, multiline image refs, separated shortcuts, and quoted checkboxes (Sol R17 1..9, Opus A17-1..3)', (t) => {
+  const sample = makeSampleProject(t)
+  fs.writeFileSync(path.join(sample.dir, 'content/asset.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/ok-target.md'),
+    `---
+title: OK Target
+summary: Valid target for Round 18 controls.
+kg:
+  id: sample-workspace:ok-target
+  type: guide
+  status: active
+  audience: private
+---
+
+# OK Target
+`,
+  )
+  const overLabel = 'a'.repeat(1000)
+  const body = `---
+title: Round 18 inline-code, type-7 HTML, ownership, and reference semantics
+summary: Verifies Sol R17 1..9 and Opus A17-1..3 in LF and CRLF.
+kg:
+  id: sample-workspace:r18-phase1
+  type: guide
+  status: active
+  audience: private
+---
+
+[def-tick]: ./ok-target.md "\`"
+\\\`not-code [first](./missing-s17-1a.md) [second](./missing-s17-1b.md) \`
+
+[inline-tick](./ok-target.md "\`") [after-inline-tick](./missing-s17-1c.md) \`
+
+[\`code-in-label\`](./ok-target.md "\`") [after-code-label](./missing-s17-1d.md) \`
+
+\`code-first [killed](./ignored-s17-1e.md "\`")
+
+[a2a]: ./ok-target.md
+<custom/>
+[z2a](./missing-s17-2a.md)
+
+- [a2b]: ./ok-target.md
+  <custom/>
+  [z2b](./missing-s17-2b.md)
+
+> [a2c]: ./ok-target.md
+> <custom/>
+> [z2c](./missing-s17-2c.md)
+
+[a2d]: ./ok-target.md
+
+<custom/>
+[z2d](./ignored-s17-2d-blank-html.md)
+
+[mt1]: ./ok-target.md
+"multi
+<x-y>
+[z](./ignored-a17-2-root-title.md) end"
+
+> [mt2]: ./ok-target.md
+> "multi
+> <x-y>
+> [z](./ignored-a17-2-quote-title.md) end"
+
+- > [mt3]: ./ok-target.md
+  > "multi
+    <x-y>
+    [z](./ignored-a17-2-lazy-title.md) end"
+
+[u-mt1][mt1]
+
+[c3a]: <>
+    [r3a]: ./missing-s17-3a.md
+[r3a]: ./missing-s17-3a.md
+
+[u-3a][r3a]
+
+> [c3b]: <>
+    [r3b]: ./missing-s17-3b.md
+[r3b]: ./missing-s17-3b.md
+
+[u-3b][r3b]
+
+[c3c]: ./ok-target.md
+    [r3c]: ./missing-a17-3.md
+
+[u-3c][r3c]
+
+| [label | text](./ignored-s17-4a-cell.md) |
+| - | - |
+
+| [label | a |
+| - | - |
+| text](./ignored-s17-4b-row.md) | b |
+
+> [label
+>
+> text](./ignored-s17-4c-qblank.md)
+
+[label
+# heading
+text](./ignored-s17-4d-atx.md)
+
+| [label \\| text](./missing-s17-4e-escpipe.md) | b |
+| - | - |
+
+[${overLabel}]: ./ok-target.md "see [visible](./missing-s17-5-overlabel.md)"
+
+[ı]: ./ignored-dotless-i.md
+
+[i]: ./missing-s17-6-ascii-i.md
+
+[u-i][i]
+
+![caption][ml-img
+ref]
+
+[ml-img ref]: ./asset.png
+
+[sc-a] [sc-b] and [sc-c] (parenthetical)
+
+[sc-a]: ./missing-s17-8a.md
+[sc-b]: ./missing-s17-8b.md
+[sc-c]: ./missing-s17-8c.md
+
+> - [x] quoted task checkbox
+
+> [x] quoted non-list ref
+
+[x]: ./missing-s17-9-nonlist.md
+`
+  const checkErrors = (label) => {
+    const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
+    const errors = unresolvedLinkErrors(project)
+    const limitErrors = errors.filter((e) => e.includes('link-exceeds-scanner-limit'))
+    const unresolved = errors.filter((e) => e.includes('link-target-unresolved'))
+    assert.equal(limitErrors.length, 1, `[${label}] expected 1 limit error (>999 label), got:\n${errors.join('\n')}`)
+    const expectedMissing = [
+      'missing-s17-1a.md',
+      'missing-s17-1b.md',
+      'missing-s17-1c.md',
+      'missing-s17-1d.md',
+      'missing-s17-2a.md',
+      'missing-s17-2b.md',
+      'missing-s17-2c.md',
+      'missing-s17-3a.md',
+      'missing-s17-3b.md',
+      'missing-a17-3.md',
+      'missing-s17-4e-escpipe.md',
+      'missing-s17-5-overlabel.md',
+      'missing-s17-6-ascii-i.md',
+      'missing-s17-8a.md',
+      'missing-s17-8b.md',
+      'missing-s17-8c.md',
+      'missing-s17-9-nonlist.md',
+    ]
+    assert.equal(
+      unresolved.length,
+      expectedMissing.length,
+      `[${label}] expected ${expectedMissing.length} unresolved errors, got ${unresolved.length}:\n${errors.join('\n')}`,
+    )
+    for (const name of expectedMissing) {
+      assert.ok(
+        unresolved.some((e) => e.includes(name)),
+        `[${label}] expected unresolved error for ${name}, got:\n${errors.join('\n')}`,
+      )
+    }
+    assert.equal(
+      errors.some((e) => e.includes('ignored-') || e.includes('asset.png')),
+      false,
+      `[${label}] unexpected literal/suppressed/asset diagnostic:\n${errors.join('\n')}`,
+    )
+  }
+
+  fs.writeFileSync(path.join(sample.dir, 'content/r18-phase1.md'), body)
+  checkErrors('LF')
+  fs.writeFileSync(path.join(sample.dir, 'content/r18-phase1.md'), body.replace(/\n/g, '\r\n'))
+  checkErrors('CRLF')
+
+  // Verify standalone CR parity on multiline image embed and quoted task checkbox
+  const crImg = scanMarkdownLinks('![caption][a\rb]\r\r[a b]: ./asset.png\r')
+  assert.equal(crImg.length, 1)
+  assert.equal(crImg[0].embed, true)
+  assert.equal(crImg[0].href, './asset.png')
+  assert.deepEqual(scanMarkdownLinks('> - [x] done\r\r[x]: ./x.md\r'), [])
+
+  // Scaling: 50k chained inline links with title backticks + 50k lazy <custom/> inside unmatched quote
+  const t0 = performance.now()
+  assert.equal(scanMarkdownLinks(`${'[a](./ok.md "`") '.repeat(50000)}\`\n`).length, 50000)
+  assert.deepEqual(scanMarkdownLinks(`- > [a\n${'    <custom/>\n'.repeat(50000)}`), [])
+  assert.ok(performance.now() - t0 < 2000, 'chained inline-title backticks and lazy type-7 checks must stay linear')
 })

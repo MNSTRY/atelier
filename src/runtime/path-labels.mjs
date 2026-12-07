@@ -49,6 +49,10 @@ function isWindowsUncPath(value) {
   return /^\\\\[^\\/]+\\[^\\/]+/.test(String(value ?? ''))
 }
 
+function isForwardSlashUncPath(value) {
+  return /^\/\/[^\\/]+\/[^\\/]+/.test(String(value ?? ''))
+}
+
 function isAbsoluteRoot(value) {
   const s = String(value ?? '')
   return s.startsWith('/') || isWindowsDrivePath(s) || isWindowsUncPath(s)
@@ -56,7 +60,7 @@ function isAbsoluteRoot(value) {
 
 function normalizePathForMatch(value, windows) {
   const s = String(value ?? '')
-  if (isWindowsUncPath(s)) {
+  if (isWindowsUncPath(s) || (windows && isForwardSlashUncPath(s))) {
     return '//' + s.slice(2).replace(/\\/g, '/').replace(/\/+$/, '')
   }
   if (!windows && s.includes('\\')) {
@@ -153,6 +157,7 @@ export function createPortableUriResolver(mounts = {}, { allowedAliases = null }
       (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0),
   )
   const byAlias = new Map(entries.map((entry) => [entry.alias, entry]))
+  const hasWindowsUncMount = entries.some((entry) => entry.unc)
 
   return Object.freeze({
     toPortableUri(localPath) {
@@ -162,7 +167,10 @@ export function createPortableUriResolver(mounts = {}, { allowedAliases = null }
       if (!isAbsoluteRoot(localPath)) {
         throw new Error('localPath must be an absolute path')
       }
-      const pathIsWindows = isWindowsDrivePath(localPath) || isWindowsUncPath(localPath)
+      const pathIsWindows =
+        isWindowsDrivePath(localPath) ||
+        isWindowsUncPath(localPath) ||
+        (hasWindowsUncMount && isForwardSlashUncPath(localPath))
       const norm = normalizePathForMatch(localPath, pathIsWindows)
       const parsedPath = splitNormalizedPath(norm, pathIsWindows)
       if (parsedPath.segments.length) validateRelativeSegments(parsedPath.segments, 'localPath', { windows: pathIsWindows })

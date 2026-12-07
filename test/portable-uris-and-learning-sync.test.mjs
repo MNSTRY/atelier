@@ -32,10 +32,14 @@ test('createPortableUriResolver round-trips paths across POSIX, Windows drive, a
   assert.equal(vaultUri, 'vault://logs/2026/inspection.md')
   assert.equal(mac.fromPortableUri(vaultUri), '/Volumes/Fixture/Equipment Vault/logs/2026/inspection.md')
 
-  // Windows UNC path matches case-insensitively and preserves UNC prefix
+  // Windows UNC path matches case-insensitively across both backslash and forward-slash UNC spellings and preserves UNC prefix
   const uncUri = win.toPortableUri('\\\\fileserver\\toolshare\\archive\\log.md')
   assert.equal(uncUri, 'share://archive/log.md')
   assert.equal(win.fromPortableUri(uncUri), '\\\\FileServer\\ToolShare\\archive\\log.md')
+  assert.equal(win.toPortableUri('//FileServer/ToolShare/archive/log.md'), 'share://archive/log.md')
+  assert.equal(win.toPortableUri('//fileserver/toolshare/archive/log.md'), 'share://archive/log.md')
+  assert.throws(() => win.toPortableUri('//FileServer/ToolShare/archive/CON.md'), /Windows-invalid/)
+  assert.equal(mac.toPortableUri('//FileServer/ToolShare/archive/log.md'), null)
 
   // Outside any mount returns null
   assert.equal(mac.toPortableUri('/tmp/unmounted/file.md'), null)
