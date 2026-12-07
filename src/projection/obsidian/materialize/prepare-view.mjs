@@ -55,7 +55,7 @@ async function runCooperatively(iterator, options) {
 
 
 import { createHash } from 'node:crypto'
-import { unclosedFenceAtEnd } from '../../../graph/knowledge-graph.mjs'
+import { normalizeMarkdownNul, unclosedFenceAtEnd, unescapeMarkdownDest } from '../../../graph/knowledge-graph.mjs'
 import {
   DERIVED_RELATION_TYPE, IDENTITY_KEYS, RELATION_TYPES, SCOPE_PRIMITIVES, assertObsidianContract, identityLineTexts, identitySuffix, manifestLayoutVersion, readableTitle,
   selectScope,
@@ -238,29 +238,6 @@ function dependencyKey({ layout, node, notePathValue, attachmentPathValue, pinne
 // what an occurrence is rewritten to: { key, markdown, wikilink, alias }.
 // Links and asset embeds go through here together, so one overlap check covers
 // both.
-function unescapeMarkdownTarget(raw) {
-  if (!raw.includes('\\') && !raw.includes('\0')) return raw
-  let out = ''
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i]
-    if (ch === '\\' && i + 1 < raw.length) {
-      const code = raw.charCodeAt(i + 1)
-      if (
-        (code >= 0x21 && code <= 0x2f) ||
-        (code >= 0x3a && code <= 0x40) ||
-        (code >= 0x5b && code <= 0x60) ||
-        (code >= 0x7b && code <= 0x7e)
-      ) {
-        out += raw[i + 1]
-        i += 1
-        continue
-      }
-    }
-    out += ch === '\0' ? '\uFFFD' : ch
-  }
-  return out
-}
-
 function linkEdits({ source, lens, occurrences, emittedTarget }) {
   const edits = []
   for (const occurrence of occurrences) {
@@ -273,11 +250,11 @@ function linkEdits({ source, lens, occurrences, emittedTarget }) {
     const written = source.subarray(targetRange.byteStart, targetRange.byteEnd).toString('utf8')
     const target = emittedTarget(occurrence)
     if (occurrence.syntax === 'markdown') {
-      if (unescapeMarkdownTarget(written) !== occurrence.href) refuse('mixed-read', 'source bytes under a canonical link differ from the link the graph read')
+      if (unescapeMarkdownDest(written) !== occurrence.href) refuse('mixed-read', 'source bytes under a canonical link differ from the link the graph read')
       edits.push({ ...target.key, start: targetRange.byteStart, end: targetRange.byteEnd, emitted: utf8(target.markdown) })
     } else if (occurrence.syntax === 'wikilink') {
       const whole = source.subarray(range.byteStart, range.byteEnd).toString('utf8')
-      if (written.trim() !== occurrence.href || !whole.startsWith('[[') || !whole.endsWith(']]')) {
+      if (normalizeMarkdownNul(written).trim() !== occurrence.href || !whole.startsWith('[[') || !whole.endsWith(']]')) {
         refuse('mixed-read', 'source bytes under a canonical link differ from the link the graph read')
       }
       edits.push({ ...target.key, start: targetRange.byteStart, end: targetRange.byteEnd, emitted: utf8(target.wikilink) })

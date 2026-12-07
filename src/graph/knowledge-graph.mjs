@@ -925,7 +925,12 @@ function isAsciiPunctuation(code) {
   )
 }
 
-function unescapeMarkdownDest(raw) {
+export function normalizeMarkdownNul(raw) {
+  const s = String(raw ?? '')
+  return s.includes('\0') ? s.replaceAll('\0', '\uFFFD') : s
+}
+
+export function unescapeMarkdownDest(raw) {
   if (!raw.includes('\\') && !raw.includes('\0')) return raw
   let out = ''
   for (let i = 0; i < raw.length; i += 1) {
@@ -2968,14 +2973,23 @@ function matchWikilinkAt(buf, pos, limits) {
     if (limits.nextDoubleClose === -1) return null
   }
   let i = pos + 2
-  const targetStart = i
+  let targetStart = i
   while (i < buf.length) {
     const ch = buf[i]
     if (ch === '[' || ch === ']' || ch === '|' || ch === '#' || ch === '^') break
     i += 1
   }
-  const targetEnd = i
-  if (targetEnd === targetStart) return null
+  let targetEnd = i
+  // Anchor `targetRange` to the trimmed target text so surrounding spaces and
+  // line breaks (including container prefixes like `> ` / `  > ` on the next
+  // line) never sit inside the rewritten target span (Opus R21-1, Sol R20 #3).
+  while (targetStart < targetEnd && (buf[targetStart] === ' ' || buf[targetStart] === '\t' || buf[targetStart] === '\n')) {
+    targetStart += 1
+  }
+  while (targetEnd > targetStart && (buf[targetEnd - 1] === ' ' || buf[targetEnd - 1] === '\t' || buf[targetEnd - 1] === '\n')) {
+    targetEnd -= 1
+  }
+  if (targetEnd <= targetStart) return null
   let fragStart = i
   let fragEnd = i
   if (i < buf.length && (buf[i] === '#' || buf[i] === '^')) {
@@ -3000,7 +3014,7 @@ function matchWikilinkAt(buf, pos, limits) {
       end: i + 2,
       targetStart,
       targetEnd,
-      href: buf.slice(targetStart, targetEnd).trim(),
+      href: buf.slice(targetStart, targetEnd),
       fragment: fragEnd > fragStart ? buf.slice(fragStart, fragEnd) : '',
     }
   }
@@ -3105,7 +3119,7 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
     }
   }
 
-  const limits = {
+  const createBlockLimits = () => ({
     nextGt: -2,
     nextCommentEnd: -2,
     nextPiEnd: -2,
@@ -3118,7 +3132,12 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
     noSQuoteFrom: buf.length,
     noCloseParenFrom: buf.length,
     failedAttrPos: null,
-  }
+  })
+  const limits = createBlockLimits()
+  // Speculative wikilink lookahead uses an isolated monotone cursor state so a
+  // rejected wikilink never advances the committed main scan's delimiter cursors (Sol R21 #1).
+  let wikiLimits = null
+  const getWikiLimits = () => (wikiLimits ??= createBlockLimits())
 
   // `bracketStack` frames record `emitsCheckpoint` into `blockEmits`. Because
   // bracket pairing is strictly LIFO, every emit created inside `[openPos, pos]`
@@ -3190,7 +3209,7 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
         continue
       }
       if (ch === '<') {
-        const htmlEnd = matchInlineHtmlOrAutolinkEnd(buf, k, limits)
+        const htmlEnd = matchInlineHtmlOrAutolinkEnd(buf, k, getWikiLimits())
         if (htmlEnd !== -1) {
           if (htmlEnd > closePos) return true
           k = htmlEnd
@@ -3217,9 +3236,9 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
     }
     if (hasSpecial && hasSpanCrossingWikiClose(wStart + 2, closePos)) return -1
     // Yield to CommonMark inline/full-ref links (`[[literal]](./missing.md)`, `[[literal]][r]`)
-    // and to adjacent `[` constructs when the inner label itself is a live shortcut reference
-    // (`[[a]][]`, `[[a]][z](./ok.md)` per CommonMark Example 559).
-    if (buf[wiki.end] === '(' && parseInlineDestAndTitle(buf, wiki.end + 1, limits) !== null) {
+    // and to adjacent `[` constructs when the complete raw inner label is itself a live shortcut
+    // reference (`[[a]][]`, `[[a|b]][]`, `[[a#Part]][z](./ok.md)` per CommonMark Example 559).
+    if (buf[wiki.end] === '(' && parseInlineDestAndTitle(buf, wiki.end + 1, getWikiLimits()) !== null) {
       return -1
     }
     if (buf[wiki.end] === '[' && seenRefKeys.size > 0) {
@@ -3227,7 +3246,7 @@ function scanInlineBlock(text, block, refDefs, seenRefKeys, taskCheckboxOffsets,
       if (ref2 && ref2.label.trim().length > 0 && seenRefKeys.has(normalizeRefLabel(ref2.label))) {
         return -1
       }
-      if (wiki.targetEnd === closePos && closePos - (wStart + 2) <= MAX_LINK_LABEL_LEN) {
+      if (closePos - (wStart + 2) <= MAX_LINK_LABEL_LEN) {
         const innerKey = normalizeRefLabel(buf.slice(wStart + 2, closePos))
         if (innerKey && seenRefKeys.has(innerKey)) return -1
       }

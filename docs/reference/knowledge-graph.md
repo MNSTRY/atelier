@@ -284,15 +284,18 @@ or `![[]]`). Scanner bounds are measured in UTF-16 code units (inclusive: 999
 UTF-16 code units for link labels, 4,096 UTF-16 code units for destinations, and
 1,024 UTF-16 code units for inline titles); closed non-fragment links
 exceeding any bound emit `link-exceeds-scanner-limit` rather than being silently
-ignored. The scanner implements a linear-time CommonMark 0.31.2 Appendix A
-Phase 1 -> Phase 2 + GFM §4.10/§5.3 block-structure and inline link scanner
-(recognizing LF, CRLF, and standalone CR line endings while retaining exact
-original UTF-16 source offsets). Phase 1 tracks a real container stack
-(`blockquote` and `list` frames with monotone tab-exact column advancement per
-CommonMark §2.2, §5.1, §5.2, and §5.3 and O(1) blank-line list-run jumps across
-nested quote/list frames), strips leading §4.7 link reference definitions from
-paragraphs, records O(1) first-list-paragraph GFM §5.3 task-list checkboxes
-(including empty-item next-line and multiline task items while keeping
+ignored. The scanner implements a sub-quadratic (`O(N log N)` overall due to
+binary-searched multi-segment offset mapping and final occurrence sorting, with
+amortized linear scanning per block) CommonMark 0.31.2 Appendix A Phase 1 ->
+Phase 2 + GFM §4.10/§5.3 block-structure and inline link scanner (recognizing
+LF, CRLF, and standalone CR line endings while retaining exact original UTF-16
+source offsets). Phase 1 tracks a real container stack (`blockquote` and `list`
+frames with monotone tab-exact column advancement per CommonMark §2.2, §5.1,
+§5.2, and §5.3 and O(1) blank-line list-run jumps across nested quote/list
+frames), strips leading §4.7 link reference definitions from paragraphs,
+records first-list-paragraph GFM §5.3 task-list checkboxes (inspecting a lazy
+second line only when the first line holds `[ ]`/`[x]`/`[X]` with no trailing
+text, covering empty-item next-line and multiline task items while keeping
 non-interrupting `2. [x]` and terminal `- [x]` as references), and emits clean
 logical inline blocks with container prefixes and continuation indentation
 stripped. Mutual block ownership covers fenced code blocks and HTML block types
@@ -320,31 +323,35 @@ reservation before destination-limit filtering, and stopping stripping on
 overlong >999-unit root labels so visible inline links remain scannable).
 Phase 2 runs a single left-to-right pass over each logical inline block (mapping
 U+0000 NUL to U+FFFD per CommonMark §2.3 while preserving exact UTF-16 source
-offsets, including full physical LF/CRLF/CR line endings on exclusive endpoints)
-using a real CommonMark §6.3 bracket stack with strictly O(1)-amortized
-outer-link deactivation across both link and image frames and §6.4 image
-alt-text flattening (so outer links wrapping inline or reference-style images
-emit both, while links/images/wikilinks nested inside a resolved image's alt
-text are suppressed), pre-indexed §6.1 inline code spans, strictly
-block-bounded §6.5 URI/email autolinks and §6.6 inline raw HTML (including `<!`
-+ ASCII letter declarations per CommonMark 0.31.2) with monotone delimiter
-cursors and attribute failure memoization, strict §6.3 inline destinations
-(angle-bracketed or balanced-parenthesis without unangled spaces, including
-empty `<>` / `()` destinations and quoted/multiline titles across container
-continuations), full/collapsed/shortcut references (rejecting whitespace-only
-second brackets like `[c][\n]`, falling back to shortcuts on invalid `(` tails
-such as `[a](note text)` or `[a](#x y)`, and measuring 999 logical-char labels
-after continuation indentation removal), balanced literal brackets and nested
-malformed inner syntax inside outer labels, backslash punctuation escapes, and
-Obsidian wikilinks (`[[target]]` / `![[target]]`, which take precedence over a
-bare identically named inner shortcut reference `[target]` while yielding to
-adjacent inline link destinations `(...)`, defined reference labels `[ref]`, or
-adjacent `[` constructs when the inner label is a live reference such as
-`[[a]][]` or `[[a]][z](./ok.md)`, and never closing across code spans or inline
-HTML, using monotone speculative backtick cursors). Note on GFM §5.3 task-list
-checkboxes: outdented lazy continuations starting with a standalone type-7 HTML
-tag (`- [x]\n<m>`) do not supply task continuation content, matching `micromark`
-GFM so `[x]` remains checked as a reference link.
+offsets, with wikilink `targetRange` anchored to the trimmed target text so
+surrounding whitespace, line breaks, and container prefixes such as `> ` / `- > `
+stay outside rewritten target spans) using a real CommonMark §6.3 bracket stack
+with strictly O(1)-amortized outer-link deactivation across both link and image
+frames and §6.4 image alt-text flattening (so outer links wrapping inline or
+reference-style images emit both, while links/images/wikilinks nested inside a
+resolved image's alt text are suppressed), pre-indexed §6.1 inline code spans,
+strictly block-bounded §6.5 URI/email autolinks and §6.6 inline raw HTML
+(including `<!` + ASCII letter declarations per CommonMark 0.31.2) with monotone
+delimiter cursors and attribute failure memoization, strict §6.3 inline
+destinations (angle-bracketed or balanced-parenthesis without unangled spaces,
+including empty `<>` / `()` destinations and quoted/multiline titles across
+container continuations), full/collapsed/shortcut references (rejecting
+whitespace-only second brackets like `[c][\n]`, falling back to shortcuts on
+invalid `(` tails such as `[a](note text)` or `[a](#x y)`, and measuring 999
+logical-char labels after continuation indentation removal), balanced literal
+brackets and nested malformed inner syntax inside outer labels, backslash
+punctuation escapes, and Obsidian wikilinks (`[[target]]` / `![[target]]`, which
+take precedence over a bare identically named inner shortcut reference
+`[target]` while yielding to adjacent inline link destinations `(...)`, defined
+reference labels `[ref]`, or adjacent `[` constructs when the complete raw inner
+label is a live reference such as `[[a]][]`, `[[a|b]][]`, or
+`[[a#Part]][z](./ok.md)`, and never closing across code spans or inline HTML,
+using isolated monotone speculative lookahead cursors). Note on GFM §5.3
+task-list checkboxes: outdented lazy continuations starting with a standalone
+type-7 HTML tag (`- [x]\n<m>`) do not supply task continuation content, matching
+`micromark` GFM so `[x]` remains checked as a reference link (whereas GitHub's
+server renderer additionally treats `- [x]\nfoo` as a link rather than a
+checkbox).
 Outside the scanner subset:
 4-space indented code blocks (their link-like text remains scanned to preserve pinned
 pre-existing behavior, though indented code still participates in Phase 1 block
