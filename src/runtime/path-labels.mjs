@@ -32,8 +32,14 @@ export function pathRedactor(labels) {
 }
 
 const VALID_MOUNT_ALIAS = /^[a-z][a-z0-9-]{0,31}$/
-const RESERVED_URI_SCHEMES = new Set(['http', 'https', 'file', 'ftp', 'data', 'javascript', 'mailto', 'ws', 'wss'])
+const RESERVED_URI_SCHEMES = new Set([
+  'about', 'blob', 'chrome', 'cid', 'data', 'edge', 'file', 'filesystem',
+  'ftp', 'ftps', 'git', 'http', 'https', 'javascript', 'ldap', 'ldaps',
+  'mailto', 'mid', 'sftp', 'smb', 'ssh', 'tel', 'urn', 'vbscript',
+  'view-source', 'ws', 'wss',
+])
 const WINDOWS_ILLEGAL_SEGMENT = /[:*?"<>|\u0000-\u001f]|[ .]$/
+const WINDOWS_RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 
 function isWindowsDrivePath(value) {
   return /^[A-Za-z]:[\\/]/.test(String(value ?? ''))
@@ -65,7 +71,7 @@ function validateRelativeSegments(parts, label, { windows = false } = {}) {
     if (!part || part === '.' || part === '..' || part.includes('\\') || /[\u0000-\u001f]/.test(part)) {
       throw new Error(`${label} contains invalid or traversal segment`)
     }
-    if (windows && WINDOWS_ILLEGAL_SEGMENT.test(part)) {
+    if (windows && (WINDOWS_ILLEGAL_SEGMENT.test(part) || WINDOWS_RESERVED_DEVICE.test(part))) {
       throw new Error(`${label} contains Windows-invalid segment "${part}"`)
     }
   }
@@ -76,16 +82,32 @@ function validateRelativeSegments(parts, label, { windows = false } = {}) {
  * (e.g. { vault: '/srv/studio/vault', repo: 'D:\\Work\\Repos' }).
  * Preserves exact path bytes without trimming and fails closed on relative roots,
  * reserved URI schemes, dot/traversal segments, POSIX literal backslashes,
- * Windows-illegal segments, and unknown aliases.
+ * Windows-illegal or reserved device segments, and unknown or unallowed aliases.
  */
-export function createPortableUriResolver(mounts = {}) {
+export function createPortableUriResolver(mounts = {}, { allowedAliases = null } = {}) {
   if (!mounts || typeof mounts !== 'object' || Array.isArray(mounts)) {
     throw new Error('mounts must be a plain object mapping alias names to root paths')
+  }
+  let allowedSet = null
+  if (allowedAliases !== null) {
+    if (!Array.isArray(allowedAliases) || !allowedAliases.length) {
+      throw new Error('allowedAliases must be a non-empty array when provided')
+    }
+    allowedSet = new Set()
+    for (const candidate of allowedAliases) {
+      if (typeof candidate !== 'string' || !VALID_MOUNT_ALIAS.test(candidate) || RESERVED_URI_SCHEMES.has(candidate)) {
+        throw new Error(`invalid or reserved allowed mount alias "${candidate}"`)
+      }
+      allowedSet.add(candidate)
+    }
   }
   const entries = []
   for (const [alias, rawRoot] of Object.entries(mounts)) {
     if (!VALID_MOUNT_ALIAS.test(alias) || RESERVED_URI_SCHEMES.has(alias)) {
       throw new Error(`invalid or reserved mount alias "${alias}"`)
+    }
+    if (allowedSet && !allowedSet.has(alias)) {
+      throw new Error(`mount alias "${alias}" is not in allowedAliases`)
     }
     if (typeof rawRoot !== 'string' || !rawRoot) {
       throw new Error(`mount "${alias}" must map to a non-empty root path`)

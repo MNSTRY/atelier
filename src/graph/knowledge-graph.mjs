@@ -762,6 +762,19 @@ export const LINK_DIAGNOSTIC_CODES = Object.freeze([
 
 const MARKDOWN_LINK_RE = /\[[^\]]+\]\(([^)\s#]+)(#[^)]+)?\)/g
 const WIKILINK_RE = /\[\[([^[\]|#^]+)([#^][^[\]|]*)?(?:\|[^[\]]*)?\]\]/g
+const MARKDOWN_REF_DEF_RE = /^ {0,3}\[([^\]\r\n]+)\]:[ \t]*(?:\r?\n[ \t]*)?(?:<([^>\r\n]+)>|([^\s<>]+))/gm
+const MARKDOWN_REF_FULL_RE = /\[([^\]\r\n]+)\]\[([^\]\r\n]*)\]/g
+const MARKDOWN_REF_SHORTCUT_RE = /\[([^\]\r\n]+)\](?!\s*[\[(])/g
+
+function normalizeRefLabel(label) {
+  return String(label ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function splitHrefAndFragment(rawHref) {
+  const hashIdx = rawHref.indexOf('#')
+  if (hashIdx === -1) return { href: rawHref, fragment: '' }
+  return { href: rawHref.slice(0, hashIdx), fragment: rawHref.slice(hashIdx) }
+}
 
 function frontMatterEnd(text) {
   if (!/^---\r?\n/.test(text)) return 0
@@ -866,6 +879,31 @@ export function scanMarkdownLinks(raw) {
   const beginsInside = (ranges, start) => ranges.some(([a, b]) => start >= a && start < b)
   const found = []
   const wikiRanges = []
+  const inlineRanges = []
+  const defRanges = []
+  const refDefs = new Map()
+
+  for (const m of text.matchAll(MARKDOWN_REF_DEF_RE)) {
+    const start = m.index
+    const end = start + m[0].length
+    if (beginsInside(skipped, start)) continue
+    defRanges.push([start, end])
+    const key = normalizeRefLabel(m[1])
+    if (!key || refDefs.has(key)) continue
+    const rawTarget = m[2] ?? m[3] ?? ''
+    if (!rawTarget) continue
+    const { href, fragment } = splitHrefAndFragment(rawTarget)
+    if (!href) continue
+    const targetOffsetInMatch = m[2] !== undefined
+      ? m[0].indexOf(`<${rawTarget}>`) + 1
+      : m[0].lastIndexOf(rawTarget)
+    const targetStart = start + targetOffsetInMatch
+    refDefs.set(key, {
+      href,
+      fragment,
+      targetRange: { start: targetStart, end: targetStart + href.length },
+    })
+  }
 
   for (const m of text.matchAll(WIKILINK_RE)) {
     const start = m.index
@@ -886,6 +924,7 @@ export function scanMarkdownLinks(raw) {
     const start = m.index
     const end = start + m[0].length
     if (beginsInside(skipped, start) || overlaps(wikiRanges, start, end)) continue
+    inlineRanges.push([start, end])
     const targetStart = start + m[0].indexOf('](') + 2
     found.push({
       syntax: 'markdown',
@@ -895,6 +934,44 @@ export function scanMarkdownLinks(raw) {
       range: { start, end },
       targetRange: { start: targetStart, end: targetStart + m[1].length },
     })
+  }
+
+  if (refDefs.size > 0) {
+    const refRanges = []
+    const consumed = [...wikiRanges, ...inlineRanges, ...defRanges]
+    for (const m of text.matchAll(MARKDOWN_REF_FULL_RE)) {
+      const start = m.index
+      const end = start + m[0].length
+      if (beginsInside(skipped, start) || overlaps(consumed, start, end)) continue
+      const refKey = normalizeRefLabel(m[2] || m[1])
+      const def = refDefs.get(refKey)
+      if (!def) continue
+      refRanges.push([start, end])
+      found.push({
+        syntax: 'markdown',
+        embed: text[start - 1] === '!',
+        href: def.href,
+        fragment: def.fragment,
+        range: { start, end },
+        targetRange: { ...def.targetRange },
+      })
+    }
+    const allConsumed = [...consumed, ...refRanges]
+    for (const m of text.matchAll(MARKDOWN_REF_SHORTCUT_RE)) {
+      const start = m.index
+      const end = start + m[0].length
+      if (beginsInside(skipped, start) || overlaps(allConsumed, start, end)) continue
+      const def = refDefs.get(normalizeRefLabel(m[1]))
+      if (!def) continue
+      found.push({
+        syntax: 'markdown',
+        embed: text[start - 1] === '!',
+        href: def.href,
+        fragment: def.fragment,
+        range: { start, end },
+        targetRange: { ...def.targetRange },
+      })
+    }
   }
 
   return found.sort((a, b) => a.range.start - b.range.start)

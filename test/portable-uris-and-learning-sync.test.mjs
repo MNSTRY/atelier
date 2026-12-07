@@ -41,14 +41,29 @@ test('createPortableUriResolver round-trips paths across POSIX, Windows drive, a
   // Outside any mount returns null
   assert.equal(mac.toPortableUri('/tmp/unmounted/file.md'), null)
 
-  // Fail-closed on reserved schemes, relative roots, traversal, POSIX backslashes, Windows-illegal segments
+  // Fail-closed on reserved schemes, relative roots, traversal, POSIX backslashes, Windows-illegal/device segments, and alias allowlists
   assert.throws(() => createPortableUriResolver({ https: '/Volumes/Fixture/Web' }), /reserved mount alias/)
+  assert.throws(() => createPortableUriResolver({ blob: '/Volumes/Fixture/Blob' }), /reserved mount alias/)
+  assert.throws(() => createPortableUriResolver({ smb: '/Volumes/Fixture/Smb' }), /reserved mount alias/)
+  assert.throws(() => createPortableUriResolver({ vbscript: '/Volumes/Fixture/Script' }), /reserved mount alias/)
   assert.throws(() => createPortableUriResolver({ rel: 'relative/path' }), /absolute root/)
+  assert.throws(() => createPortableUriResolver({ badwin: 'D:\\Fixture\\CON\\Vault' }), /Windows-invalid/)
+  assert.throws(() => createPortableUriResolver({ badunc: '\\\\FileServer\\NUL' }), /Windows-invalid/)
+  assert.throws(
+    () => createPortableUriResolver({ vault: '/Volumes/Fixture/Vault', other: '/Volumes/Fixture/Other' }, { allowedAliases: ['vault'] }),
+    /not in allowedAliases/,
+  )
+  const restricted = createPortableUriResolver({ vault: '/Volumes/Fixture/Vault' }, { allowedAliases: ['vault'] })
+  assert.equal(restricted.toPortableUri('/Volumes/Fixture/Vault/a.md'), 'vault://a.md')
   assert.throws(() => mac.fromPortableUri('vault://../secrets.txt'), /traversal/)
   assert.throws(() => mac.toPortableUri('/Volumes/Fixture/Equipment Vault/../secrets.txt'), /traversal/)
   assert.throws(() => mac.toPortableUri('/Volumes/Fixture/Equipment Vault/./note.md'), /traversal/)
   assert.throws(() => mac.toPortableUri('/Volumes/Fixture/Equipment Vault/part\\one.md'), /backslashes/)
   assert.throws(() => win.fromPortableUri('vault://logs/draft.md:hidden'), /Windows-invalid/)
+  assert.throws(() => win.fromPortableUri('vault://logs/CON'), /Windows-invalid/)
+  assert.throws(() => win.fromPortableUri('vault://logs/nul.txt'), /Windows-invalid/)
+  assert.throws(() => win.fromPortableUri('share://archive/COM1.md'), /Windows-invalid/)
+  assert.throws(() => win.toPortableUri('D:\\Fixture\\Equipment Vault\\LPT9.log'), /Windows-invalid/)
   assert.throws(() => mac.fromPortableUri('unknown://file.md'), /unknown mount alias/)
 })
 
@@ -104,6 +119,65 @@ test('verifyLearningExportBundle and planLearningJournalSync enforce full replay
   badAuth.authority.importedActivation = true
   badAuth.digest = learningDigest(badAuth)
   assert.equal(verifyLearningExportBundle(badAuth).ok, false)
+
+  // Extra top-level envelope key fails closed with structured reason
+  const extraKey = structuredClone(exportA1)
+  extraKey.unexpected = true
+  const extraRes = verifyLearningExportBundle(extraKey)
+  assert.equal(extraRes.ok, false)
+  assert.ok(extraRes.errors.some((e) => e.includes('closed export envelope')))
+
+  // Deeply nested snapshot fails closed BEFORE hashing without throwing
+  let deep = { leaf: 'x' }
+  for (let i = 0; i < 30; i += 1) deep = { nested: deep }
+  const deepSnap = structuredClone(exportA1)
+  deepSnap.snapshot.observations.push(deep)
+  const deepRes = verifyLearningExportBundle(deepSnap)
+  assert.equal(deepRes.ok, false)
+  assert.ok(deepRes.errors.some((e) => e.includes('depth ceiling')))
+
+  // Cyclic snapshot fails closed without throwing
+  const cyclicSnap = structuredClone(exportA1)
+  const loop = {}
+  loop.self = loop
+  cyclicSnap.snapshot.observations.push(loop)
+  const cyclicRes = verifyLearningExportBundle(cyclicSnap)
+  assert.equal(cyclicRes.ok, false)
+  assert.ok(cyclicRes.errors.some((e) => e.includes('acyclic plain JSON')))
+
+  // Oversized snapshot string fails closed BEFORE hashing
+  const hugeSnap = structuredClone(exportA1)
+  hugeSnap.snapshot.observations.push({ text: 'a'.repeat(300 * 1024) })
+  const hugeRes = verifyLearningExportBundle(hugeSnap)
+  assert.equal(hugeRes.ok, false)
+  assert.ok(hugeRes.errors.some((e) => e.includes('snapshot exceeds learning bounds')))
+
+  // Duplicate requestId fails closed with explicit error
+  const dupReq = structuredClone(exportA1)
+  const secondEvent = structuredClone(exportA1.history[0])
+  secondEvent.id = 'event:2'
+  secondEvent.revision = 2
+  secondEvent.previousDigest = exportA1.history[0].digest
+  delete secondEvent.digest
+  secondEvent.digest = learningDigest(secondEvent)
+  dupReq.history.push(secondEvent)
+  dupReq.revision = 2
+  delete dupReq.digest
+  dupReq.digest = learningDigest(dupReq)
+  const dupRes = verifyLearningExportBundle(dupReq)
+  assert.equal(dupRes.ok, false)
+  assert.ok(dupRes.errors.some((e) => e.includes('duplicate request identifier')))
+
+  // Revision gap fails closed with explicit error
+  const gapBundle = structuredClone(exportA1)
+  gapBundle.history[0].revision = 2
+  delete gapBundle.history[0].digest
+  gapBundle.history[0].digest = learningDigest(gapBundle.history[0])
+  delete gapBundle.digest
+  gapBundle.digest = learningDigest(gapBundle)
+  const gapRes = verifyLearningExportBundle(gapBundle)
+  assert.equal(gapRes.ok, false)
+  assert.ok(gapRes.errors.some((e) => e.includes('history revision gap')))
 
   // Forged agent-actor activation without a decision (even with valid digests) fails closed
   const forged = structuredClone(exportA1)

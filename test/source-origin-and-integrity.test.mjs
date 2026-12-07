@@ -241,6 +241,63 @@ Machine summary on lamp calibration.
     humanOnly.sources.map((s) => ({ id: s.id, origin: s.origin })),
     [{ id: 'sample-workspace:owner', origin: 'human-authored' }],
   )
+  assert.deepEqual(humanOnly.filters, { origins: ['human-authored'] })
+  assert.ok(humanOnly.coverage.filteredByOrigin >= 1)
+  assert.deepEqual(humanOnly.filteredSupersessions, [])
+  assert.equal(Object.hasOwn(allPacket, 'filters'), false)
+  assert.equal(Object.hasOwn(allPacket.coverage, 'filteredByOrigin'), false)
+
+  // Filtering out a superseding decision reports it in filteredSupersessions instead of hiding it silently
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/superseding-decision.md'),
+    `---
+title: Updated Lamp Calibration Decision
+summary: Supersedes the earlier owner calibration perspective.
+tags: [concept:note]
+kg:
+  id: sample-workspace:decision
+  type: decision
+  status: active
+  audience: private
+  origin: human-decision
+  relations:
+    supersedes: [sample-workspace:owner]
+---
+
+# Updated Lamp Calibration Decision
+
+Supersedes earlier lamp calibration guidance.
+`,
+  )
+  const graphWithSup = buildCanonicalGraph(project)
+  assert.equal(graphWithSup.ok, true)
+  const cacheWithSup = {
+    files: new Map(
+      graphWithSup.nodes
+        .filter((node) => node.extension === 'md')
+        .map((node) => {
+          const raw = fs.readFileSync(path.join(contentRoot, node.path))
+          return [`${node.repo}\u0000${node.path}`, { digest: digest(raw) }]
+        }),
+    ),
+  }
+  const supFiltered = createKnowledgeContext({
+    project,
+    plan,
+    sha256: planSha256,
+    graph: graphWithSup,
+    cache: cacheWithSup,
+    question: 'lamp calibration',
+    mode: 'lexical',
+    origins: ['human-authored'],
+  })
+  assert.deepEqual(supFiltered.filteredSupersessions, [
+    {
+      supersededId: 'sample-workspace:owner',
+      supersedingId: 'sample-workspace:decision',
+      supersedingOrigin: 'human-decision',
+    },
+  ])
 
   assert.throws(
     () =>
@@ -257,13 +314,28 @@ Machine summary on lamp calibration.
   )
 })
 
-test('unresolvedLinkErrors and atelier graph --strict-links fail on missing local Markdown targets', (t) => {
+test('unresolvedLinkErrors and atelier graph --strict-links handle inline and reference-style links and exit 2 on unknown flags', (t) => {
   const sample = makeSampleProject(t)
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/ok-target.md'),
+    `---
+title: Target Doc
+summary: Valid local target.
+kg:
+  id: sample-workspace:ok-target
+  type: guide
+  status: active
+  audience: private
+---
+
+# Target Doc
+`,
+  )
   fs.writeFileSync(
     path.join(sample.dir, 'content/guide.md'),
     `---
 title: Shared Guide
-summary: Points to a missing local checklist.
+summary: Points to valid and missing local checklists via inline and reference links.
 kg:
   id: sample-workspace:guide
   type: guide
@@ -273,20 +345,82 @@ kg:
 
 # Shared Guide
 
-See [missing checklist](./missing-checklist.md) before shipping.
+See [ok target][ok-ref], [missing checklist](./missing-checklist.md), and [broken ref][bad-ref].
+
+[ok-ref]: ./ok-target.md
+[bad-ref]: ./missing-ref.md
 `,
   )
 
   const project = resolveProjectConfig({ argv: [`--project=${sample.config}`], cwd: sample.dir })
   const errors = unresolvedLinkErrors(project)
-  assert.equal(errors.length, 1)
-  assert.match(errors[0], /link-target-unresolved/)
-  assert.match(errors[0], /missing-checklist\.md/)
+  assert.equal(errors.length, 2)
+  assert.ok(errors.some((e) => e.includes('link-target-unresolved') && e.includes('missing-checklist.md')))
+  assert.ok(errors.some((e) => e.includes('link-target-unresolved') && e.includes('missing-ref.md')))
 
-  assert.throws(() => {
-    execFileSync(process.execPath, [bin, 'graph', '--project', sample.config, '--strict-links'], {
-      cwd: sample.dir,
-      stdio: 'pipe',
-    })
+  const strictRun = (() => {
+    try {
+      execFileSync(process.execPath, [bin, 'graph', '--project', sample.config, '--strict-links'], {
+        cwd: sample.dir,
+        stdio: 'pipe',
+      })
+      return 0
+    } catch (err) {
+      return err.status
+    }
+  })()
+  assert.equal(strictRun, 1)
+
+  const validateStrictRun = (() => {
+    try {
+      execFileSync(process.execPath, [bin, 'graph', '--validate', '--strict-links', '--project', sample.config], {
+        cwd: sample.dir,
+        stdio: 'pipe',
+      })
+      return 0
+    } catch (err) {
+      return err.status
+    }
+  })()
+  assert.equal(validateStrictRun, 1)
+
+  // Unknown flags exit 2 on both graph and graph --validate
+  for (const badArgs of [
+    ['graph', '--strick-links', '--project', sample.config],
+    ['graph', '--origin', '--project', sample.config],
+    ['graph', '--validate', '--strick-links', '--project', sample.config],
+  ]) {
+    let status = 0
+    try {
+      execFileSync(process.execPath, [bin, ...badArgs], { cwd: sample.dir, stdio: 'pipe' })
+    } catch (err) {
+      status = err.status
+    }
+    assert.equal(status, 2, `expected exit 2 for ${badArgs.join(' ')}`)
+  }
+
+  // Passing control: valid reference-style link passes --validate --strict-links with exit 0
+  fs.writeFileSync(
+    path.join(sample.dir, 'content/guide.md'),
+    `---
+title: Shared Guide
+summary: Valid reference link only.
+kg:
+  id: sample-workspace:guide
+  type: guide
+  status: active
+  audience: private
+---
+
+# Shared Guide
+
+See [ok target][ok-ref].
+
+[ok-ref]: ./ok-target.md
+`,
+  )
+  execFileSync(process.execPath, [bin, 'graph', '--validate', '--strict-links', '--project', sample.config], {
+    cwd: sample.dir,
+    stdio: 'pipe',
   })
 })

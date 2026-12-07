@@ -2,3 +2,4 @@ export { GRAPH_VIEW_SCHEMA, MAX_VIEW_BYTES, parseGraphView, serializeGraphView }
 export { createGraphViewReader } from './query.mjs'
 export { runGraphViewCommand } from './command.mjs'
 export { assertGraphViewIntent } from './intents.mjs'
+export { buildAtlasSummary, filterGraphByOriginAndLayer } from './atlas-summary.mjs'

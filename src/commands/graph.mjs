@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
-import { buildGraphWithInspection, runGraphCommand } from '../graph/graph.mjs'
+import { buildGraphWithInspection, runGraphCommand, validateGraphFlags } from '../graph/graph.mjs'
 import { inspectGraphStructure } from '../graph/structure.mjs'
 import { knowledgeConstraintFindings } from '../knowledge/constraints.mjs'
 import { commandProject } from '../project/config.mjs'
@@ -24,9 +24,9 @@ function printStructureWarnings(argv) {
 // --check it does not compare against the committed artifact, so a valid edit
 // that has not been rebuilt yet passes. Exit 1 only on errors.
 function validate(argv) {
-  const unknownStrict = argv.find((arg) => arg.startsWith('--strict') && arg !== '--strict-links')
-  if (unknownStrict) {
-    console.error(`unknown graph flag: ${unknownStrict} (did you mean --strict-links?)`)
+  const flagError = validateGraphFlags(argv, { allowValidate: true })
+  if (flagError) {
+    console.error(flagError)
     process.exitCode = 2
     return
   }

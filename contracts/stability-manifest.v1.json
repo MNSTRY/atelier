@@ -258,6 +258,9 @@
     "./graph/structure": {
       "tier": "beta"
     },
+    "./graph-view": {
+      "tier": "experimental"
+    },
     "./graph-workspace": {
       "tier": "beta"
     },
@@ -413,6 +416,9 @@
     },
     "./runtime/observation": {
       "tier": "beta"
+    },
+    "./runtime/path-labels": {
+      "tier": "experimental"
     },
     "./server": {
       "tier": "stable"

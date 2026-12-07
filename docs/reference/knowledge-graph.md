@@ -260,18 +260,22 @@ Programmatic callers use `inspectGraphStructure(graph)` from
 
 Markdown records may optionally declare `kg.origin` in front matter using the
 closed vocabulary: `human-authored`, `collected-reference`, `machine-summary`,
-`machine-metadata`, `human-decision`, or `unknown`. This is a self-declared
-source label; omitted origins default to `unknown` via `resolveNodeOrigin(node)`.
+`machine-metadata`, `human-decision`, or `unknown`. This is an unverified
+self-declared provenance assertion (not cryptographic proof of authorship);
+omitted origins default to `unknown` via `resolveNodeOrigin(node)`.
 `atelier knowledge context --question "..." --origins LIST` filters retrieval to
-records matching the comma-separated origin list (blank entries are refused).
-Non-Markdown v1 sidecars (`mnstry.source-sidecar@v1`) remain closed and do not
-carry `kg.origin`.
+records matching the comma-separated origin list (blank entries are refused),
+records the normalized filter in `filters.origins` and `coverage.filteredByOrigin`,
+and reports any eligible `supersedes` edge whose superseding source was excluded
+under `filteredSupersessions`. Non-Markdown v1 sidecars
+(`mnstry.source-sidecar@v1`) remain closed and do not carry `kg.origin`.
 
 Passing `--strict-links` to `atelier graph` or `atelier graph --validate` fails
-closed (exit 1) when local Markdown or wikilinks report `link-target-unresolved`,
-`link-target-outside-enrolled-roots`, `link-target-ambiguous`,
-`link-href-malformed`, or `link-source-not-utf8` in the same canonical build.
-Unrecognized `--strict*` flags exit 2.
+closed (exit 1) when local inline Markdown links, reference-style Markdown links,
+or wikilinks report `link-target-unresolved`, `link-target-outside-enrolled-roots`,
+`link-target-ambiguous`, `link-href-malformed`, or `link-source-not-utf8` in the
+same canonical build. Ordinary links must resolve to enrolled documents; non-Markdown
+assets must use embed syntax (`![]()` or `![[]]`). Any unrecognized flag exits 2.
 
 ## Projection Rules
 

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { commandProject, gitRemoteUrl, loadRepoAccess, remoteHost, writeJson } from '../project/config.mjs'
+import { commandProject, gitRemoteUrl, loadRepoAccess, parseProjectOptions, remoteHost, writeJson } from '../project/config.mjs'
 import { VALID_AUDIENCES as PROJECTION_AUDIENCES } from '../projection/policy.mjs'
 import {
   REPO_ACCESS_SCHEMA,
@@ -280,10 +280,22 @@ export function unresolvedLinkErrors(project) {
   return strictLinkErrorsFromResult(result)
 }
 
+export function validateGraphFlags(argv = [], { allowValidate = false } = {}) {
+  const allowed = new Set(['--check', '--strict-links', ...(allowValidate ? ['--validate'] : [])])
+  const { remaining } = parseProjectOptions(argv)
+  for (const arg of remaining) {
+    if (!allowed.has(arg)) {
+      const hint = arg.startsWith('--strict') ? ' (did you mean --strict-links?)' : ''
+      return `unknown graph flag: ${arg}${hint}`
+    }
+  }
+  return null
+}
+
 export function runGraphCommand(argv = process.argv.slice(2)) {
-  const unknownStrict = argv.find((arg) => arg.startsWith('--strict') && arg !== '--strict-links')
-  if (unknownStrict) {
-    console.error(`unknown graph flag: ${unknownStrict} (did you mean --strict-links?)`)
+  const flagError = validateGraphFlags(argv, { allowValidate: false })
+  if (flagError) {
+    console.error(flagError)
     process.exit(2)
   }
   const check = argv.includes('--check')

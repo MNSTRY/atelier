@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Source origin provenance (`kg.origin`) and `--origins` context filtering:** Markdown records may optionally declare `kg.origin` (`human-authored`, `collected-reference`, `machine-summary`, `machine-metadata`, `human-decision`, `unknown`) as a self-declared provenance assertion; non-Markdown v1 sidecars remain closed. `atelier knowledge context --origins` records `filters.origins`, `coverage.filteredByOrigin`, and `filteredSupersessions` when an origin filter excludes a superseding source.
+- **Strict local link checking (`--strict-links`) and closed graph CLI flags:** `atelier graph` and `atelier graph --validate` support `--strict-links` across inline Markdown links, reference-style Markdown links, and wikilinks (exit 1 on link diagnostics), and refuse unrecognized flags with exit 2.
+- **Edge-layer and diagnostic helpers:** `@mnstry/atelier/graph` exports `VALID_SOURCE_ORIGINS`, `edgeLayer`, `resolveNodeOrigin`, `summarizeDiagnostics`, `buildGraphWithInspection`, `unresolvedLinkErrors`, and `validateGraphFlags`.
+- **Verified learning export and journal sync planning:** `@mnstry/atelier/learning` adds `verifyLearningExportBundle` (with closed-envelope, history, and pre-hashing snapshot byte/depth bounds) and `planLearningJournalSync`.
+- **Batched ingestion helpers and optional digest deduplication:** `@mnstry/atelier/ingestion` adds `deduplicateSourcesByDigest`, `chunkSourcesForPlans`, `normalizeSha256Digest`, `extractSourceDigest`, and `store.plan(input, { deduplicateByDigest: true })`; `@mnstry/atelier/ingestion/jev/judgments` (experimental) adds offline `estimateJevTriageBudget`.
+- **Experimental Atlas summary and portable URI helpers:** `@mnstry/atelier/graph-view` (experimental) exports `buildAtlasSummary` and `filterGraphByOriginAndLayer`; `@mnstry/atelier/runtime/path-labels` (experimental) exports `createPortableUriResolver`.
+
 ## 0.4.0
 
 ### Added

@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {extractSourceDigest} from '../../store.mjs';
 
 // These are adapter limits, not a new knowledge, consent or decision canonical.
 export const LIMITS = Object.freeze({questionsPerRequest: 8, judgments: 128,
@@ -193,11 +194,8 @@ export function estimateJevTriageBudget(
   let uniqueSources = 0;
   let duplicateSourcesSkipped = 0;
   let estimatedInputTokens = 0;
-  const VALID_DIGEST = /^(?:sha256:)?([0-9a-f]{64})$/i;
   for (const source of sources) {
-    const rawDigest = source?.sourceDigest ?? source?.digest;
-    const match = typeof rawDigest === 'string' ? VALID_DIGEST.exec(rawDigest.trim()) : null;
-    const digest = match ? `sha256:${match[1].toLowerCase()}` : null;
+    const digest = extractSourceDigest(source);
     if (digest) {
       if (seenDigests.has(digest)) {
         duplicateSourcesSkipped += 1;

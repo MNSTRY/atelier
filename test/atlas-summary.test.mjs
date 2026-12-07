@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildAtlasSummary, filterGraphByOriginAndLayer } from '../src/graph-view/atlas-summary.mjs'
+import { buildAtlasSummary, filterGraphByOriginAndLayer } from '../src/graph-view/index.mjs'
 
 test('filterGraphByOriginAndLayer and buildAtlasSummary separate origin, edge layers, unknown endpoints, and review inbox', () => {
   const nodes = [

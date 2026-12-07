@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import {
   INGESTION_BATCH_MAX_SOURCES,
   chunkSourcesForPlans,
+  createIngestionStore,
   deduplicateSourcesByDigest,
 } from '../src/ingestion/store.mjs'
 import { estimateJevTriageBudget } from '../src/ingestion/optional/jev/judgments.mjs'
@@ -15,21 +20,53 @@ test('deduplicateSourcesByDigest keeps one canonical entry per valid SHA-256 dig
   const input = [
     { id: 'repo-a:guide', ref: 'docs/guide.md', sourceDigest: DIGEST_A },
     { id: 'repo-b:guide-copy', ref: 'copies/guide.md', sourceDigest: DIGEST_A },
+    { id: 'repo-b:empty-sd', ref: 'copies/guide-empty.md', sourceDigest: '', digest: DIGEST_A },
     { id: 'repo-a:notes', ref: 'docs/notes.md', digest: DIGEST_B },
     { id: 'repo-c:pending-1', ref: 'docs/draft-1.md', digest: 'pending' },
     { id: 'repo-c:pending-2', ref: 'docs/draft-2.md', digest: 'pending' },
   ]
   const result = deduplicateSourcesByDigest(input)
-  assert.equal(result.totalCount, 5)
+  assert.equal(result.totalCount, 6)
   assert.equal(result.uniqueCount, 4)
-  assert.equal(result.duplicateCount, 1)
+  assert.equal(result.duplicateCount, 2)
   assert.deepEqual(
     result.unique.map((s) => s.id),
     ['repo-a:guide', 'repo-a:notes', 'repo-c:pending-1', 'repo-c:pending-2'],
   )
   assert.deepEqual(
     result.duplicatesByDigest[DIGEST_A].map((s) => s.id),
-    ['repo-a:guide', 'repo-b:guide-copy'],
+    ['repo-a:guide', 'repo-b:guide-copy', 'repo-b:empty-sd'],
+  )
+})
+
+test('createIngestionStore.plan supports opt-in deduplicateByDigest without changing default planning', (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'atelier-ingest-dedup-')))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  execFileSync('git', ['init', '-q', dir])
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.atelier-local/\n')
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'docs/a.md'), '# Identical note\n', 'utf8')
+  fs.writeFileSync(path.join(dir, 'docs/b.md'), '# Identical note\n', 'utf8')
+  fs.writeFileSync(path.join(dir, 'docs/c.md'), '# Distinct note\n', 'utf8')
+
+  const store = createIngestionStore({ workspaceRoot: dir, workspaceId: 'ws-dedup' })
+  const planInput = {
+    scope: { project: 'studio', activity: 'intake' },
+    purpose: 'Initial corpus inventory.',
+    budget: { maxInputBytes: 65536, maxOutputBytes: 65536, maxAttempts: 16 },
+    sources: [
+      { id: 'src-a', ref: 'docs/a.md' },
+      { id: 'src-b', ref: 'docs/b.md' },
+      { id: 'src-c', ref: 'docs/c.md' },
+    ],
+  }
+  const defaultPlan = store.plan(planInput)
+  assert.equal(defaultPlan.items.length, 3)
+
+  const dedupPlan = store.plan(planInput, { deduplicateByDigest: true })
+  assert.deepEqual(
+    dedupPlan.items.map((item) => item.id),
+    ['src-a', 'src-c'],
   )
 })
 

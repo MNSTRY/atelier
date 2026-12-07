@@ -3,6 +3,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { sanitizedGitEnvironment } from '../runtime/git-adapter.mjs'
 import { parseProjectOptions } from '../cli/project-options.mjs'
+export { parseProjectOptions }
 
 export const PROJECT_CONFIG_ARG_PREFIX = '--project-config='
 export const PROJECT_CONFIG_ENV = 'MNSTRY_ATELIER_PROJECT_CONFIG'

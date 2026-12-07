@@ -275,18 +275,22 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
     }
   }
   return Object.freeze({
-    plan(input) {
+    plan(input, options = {}) {
       input = ingestionJson(input); valid('planInput', input);
+      if (!options || typeof options !== 'object' || Array.isArray(options)) refuse('INGESTION_INVALID', 'plan options must be an object');
+      const { deduplicateByDigest = false } = options;
+      if (typeof deduplicateByDigest !== 'boolean') refuse('INGESTION_INVALID', 'deduplicateByDigest must be a boolean');
       if (new Set(input.sources.map(source => source.id)).size !== input.sources.length) refuse('INGESTION_INVALID', 'source identifiers must be unique');
       return withPrivateLock(path.join(directory(), 'operation.lock'), () => {
         bindIdentity();
-        const items = withIntakeReadScope(intake, () => input.sources.map(source => {
+        const rawItems = withIntakeReadScope(intake, () => input.sources.map(source => {
           const processor = valid('processor', describeIngestionProcessor(source.ref));
           try {
             const current = intake.readSource({ ref: source.ref });
             return { ...source, sourceDigest: current.digest, inputBytes: current.bytes.length, processor, initialStatus: 'pending', reason: 'awaiting-explicit-run' };
           } catch (error) { return { ...source, sourceDigest: null, inputBytes: null, processor, initialStatus: 'unavailable', reason: sourceReason(error) }; }
         }));
+        const items = deduplicateByDigest ? deduplicateSourcesByDigest(rawItems).unique : rawItems;
         const body = { schema: schema('plan'), workspaceId, createdAt: new Date().toISOString(), nonce: randomUUID(), scope: input.scope, purpose: input.purpose, budget: input.budget, items, census: 'explicit-selection-only', semanticAcceptance: 'pending' };
         const planId = `plan-${ingestionDigest(body).slice(7, 47)}`;
         const plan = valid('plan', { ...body, planId, planDigest: ingestionDigest({ ...body, planId }) });
@@ -384,6 +388,14 @@ export function normalizeSha256Digest(rawDigest) {
   return match ? `sha256:${match[1].toLowerCase()}` : null;
 }
 
+export function extractSourceDigest(source) {
+  const candidate =
+    typeof source?.sourceDigest === 'string' && source.sourceDigest.trim()
+      ? source.sourceDigest
+      : source?.digest;
+  return normalizeSha256Digest(candidate);
+}
+
 export function deduplicateSourcesByDigest(sources = []) {
   if (!Array.isArray(sources)) refuse('INGESTION_INVALID', 'sources must be an array');
   const seen = new Map();
@@ -391,7 +403,7 @@ export function deduplicateSourcesByDigest(sources = []) {
   const duplicatesByDigest = Object.create(null);
   let duplicateCount = 0;
   for (const source of sources) {
-    const digest = normalizeSha256Digest(source?.sourceDigest ?? source?.digest);
+    const digest = extractSourceDigest(source);
     if (!digest) {
       unique.push(source);
       continue;
