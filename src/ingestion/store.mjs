@@ -358,11 +358,26 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
       const handle = load(exactRequest(reference, ['planId', 'planDigest']));
       return withIntakeReadScope(intake, () => statusFrom(handle));
     },
-    deduplication(reference) {
+    deduplication(reference, options = {}) {
       const { planId, planDigest } = exactRequest(reference, ['planId', 'planDigest']);
+      if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        refuse('INGESTION_INVALID', 'deduplication options must be an object');
+      }
+      const { requireCompanion = false, expectedDigest = null } = options;
+      if (typeof requireCompanion !== 'boolean') {
+        refuse('INGESTION_INVALID', 'requireCompanion must be a boolean');
+      }
+      if (expectedDigest !== null && typeof expectedDigest !== 'string') {
+        refuse('INGESTION_INVALID', 'expectedDigest must be a string when provided');
+      }
       load({ planId, planDigest });
       const file = path.join(directory('plans', planId), 'deduplication.json');
-      if (!fs.existsSync(file)) return null;
+      if (!fs.existsSync(file)) {
+        if (requireCompanion || expectedDigest !== null) {
+          refuse('INGESTION_MISSING', 'required deduplication companion record is missing');
+        }
+        return null;
+      }
       const record = readJson(file);
       if (
         !record ||
@@ -378,6 +393,9 @@ export function createIngestionStore({ workspaceRoot = process.cwd(), workspaceI
       const { digest, ...unsealedRecord } = record;
       if (ingestionDigest(unsealedRecord) !== digest) {
         refuse('INGESTION_INTEGRITY', 'stored deduplication companion digest mismatch');
+      }
+      if (expectedDigest !== null && digest !== expectedDigest) {
+        refuse('INGESTION_INTEGRITY', 'stored deduplication companion digest does not match expectedDigest');
       }
       return record;
     },

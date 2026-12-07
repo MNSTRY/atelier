@@ -86,6 +86,29 @@ test('createIngestionStore.plan deduplicates by digest + processor and persists 
   assert.equal(record.duplicates[0].duplicateId, 'src-b-txt')
   assert.equal(record.duplicates[0].keptId, 'src-a-txt')
   assert.equal(record.duplicates[0].processorId, 'utf8-lines')
+
+  // Required-companion and expectedDigest verification fail closed on mismatch or absence
+  const verified = store.deduplication(
+    { planId: dedupPlan.planId, planDigest: dedupPlan.planDigest },
+    { requireCompanion: true, expectedDigest: record.digest },
+  )
+  assert.equal(verified.digest, record.digest)
+  assert.throws(
+    () =>
+      store.deduplication(
+        { planId: dedupPlan.planId, planDigest: dedupPlan.planDigest },
+        { requireCompanion: true, expectedDigest: `sha256:${'0'.repeat(64)}` },
+      ),
+    (err) => err.code === 'INGESTION_INTEGRITY',
+  )
+  assert.throws(
+    () =>
+      store.deduplication(
+        { planId: defaultPlan.planId, planDigest: defaultPlan.planDigest },
+        { requireCompanion: true },
+      ),
+    (err) => err.code === 'INGESTION_MISSING',
+  )
 })
 
 test('estimateJevTriageBudget computes deduplicated token cost and projected human review queue offline', () => {

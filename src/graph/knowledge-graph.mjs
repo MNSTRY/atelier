@@ -776,9 +776,9 @@ function normalizeRefLabel(label) {
 // Merge half-open `[start, end)` ranges into sorted disjoint intervals so
 // membership and overlap queries run in O(log R) instead of scanning every range.
 function mergeSortedRanges(ranges) {
-  if (ranges.length <= 1) return ranges
+  if (ranges.length === 0) return []
   const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  const merged = [sorted[0]]
+  const merged = [[sorted[0][0], sorted[0][1]]]
   for (let i = 1; i < sorted.length; i += 1) {
     const [start, end] = sorted[i]
     const last = merged[merged.length - 1]
@@ -896,7 +896,8 @@ function parseRefDefinitions(text, skipped, beginsInside) {
     if (beginsInside(skipped, lineStart)) continue
     const defStart = p
     const labelStart = p + 1
-    const maxLabelEnd = Math.min(rawLineEnd, labelStart + MAX_LINK_LABEL_LEN)
+    // Include the closing `]` position when label length equals MAX_LINK_LABEL_LEN (999).
+    const maxLabelEnd = Math.min(rawLineEnd, labelStart + MAX_LINK_LABEL_LEN + 1)
     let closeBracket = -1
     let badLabel = false
     for (let i = labelStart; i < maxLabelEnd; i += 1) {
@@ -942,10 +943,25 @@ function parseRefDefinitions(text, skipped, beginsInside) {
     let targetStart = destCursor
     let afterDest = destCursor
     if (text[destCursor] === '<') {
-      const closeAngle = text.indexOf('>', destCursor + 1)
-      if (closeAngle === -1 || closeAngle >= destLineEnd) continue
+      // Bound angle-bracket destination search strictly to the current line and
+      // MAX_LINK_DEST_LEN so malformed `[a]: <...` lines never scan to EOF.
+      const angleLimit = Math.min(destLineEnd, destCursor + 1 + MAX_LINK_DEST_LEN + 1)
+      let closeAngle = -1
+      let nestedOpen = false
+      for (let i = destCursor + 1; i < angleLimit; i += 1) {
+        const ch = text[i]
+        if (ch === '<') {
+          nestedOpen = true
+          break
+        }
+        if (ch === '>') {
+          closeAngle = i
+          break
+        }
+      }
+      if (nestedOpen || closeAngle === -1) continue
       rawTarget = text.slice(destCursor + 1, closeAngle)
-      if (!rawTarget || rawTarget.includes('<') || rawTarget.length > MAX_LINK_DEST_LEN) continue
+      if (!rawTarget || rawTarget.length > MAX_LINK_DEST_LEN) continue
       targetStart = destCursor + 1
       afterDest = closeAngle + 1
     } else {
@@ -982,17 +998,45 @@ function parseRefDefinitions(text, skipped, beginsInside) {
 }
 
 // Strict O(n) forward scanner for inline Markdown links `[label](href)` and embeds
-// `![alt](href)` / `![](href)`. Bounds label and destination lengths to avoid any
-// polynomial backtracking on adversarial bracket runs.
+// `![alt](href)` / `![](href)`. Uses monotone `)`, `#`, and whitespace cursors so
+// unclosed destinations never rescan forward bytes, and accepts labels up to
+// MAX_LINK_LABEL_LEN (999) and destinations up to MAX_LINK_DEST_LEN (4096) inclusive.
 function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overlaps) {
   const inlineLinks = []
   const inlineRanges = []
   let cursor = 0
   let floor = 0
+  let nextCloseParen = text.indexOf(')')
+  let nextHash = text.indexOf('#')
+  let nextWs = -1
+  let wsScannedTo = 0
+  const findNextWs = (from) => {
+    if (nextWs >= from) return nextWs
+    let i = Math.max(from, wsScannedTo)
+    while (i < text.length) {
+      const ch = text[i]
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+        nextWs = i
+        wsScannedTo = i + 1
+        return i
+      }
+      i += 1
+    }
+    wsScannedTo = text.length
+    nextWs = -1
+    return -1
+  }
+
   while (cursor < text.length) {
     const mid = text.indexOf('](', cursor)
     if (mid === -1) break
     cursor = mid + 2
+
+    const destStart = mid + 2
+    while (nextCloseParen !== -1 && nextCloseParen < destStart) {
+      nextCloseParen = text.indexOf(')', destStart)
+    }
+    if (nextCloseParen === -1) break
 
     const minOpen = Math.max(floor, mid - 1 - MAX_LINK_LABEL_LEN)
     const open = findLinkLabelOpen(text, mid, minOpen)
@@ -1002,33 +1046,21 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
     const labelLength = mid - open - 1
     if (labelLength === 0 && !embed) continue
 
-    const destStart = mid + 2
-    const maxDestEnd = Math.min(text.length, destStart + MAX_LINK_DEST_LEN)
-    let closeParen = -1
-    let validDest = true
-    let inFragment = false
-    for (let i = destStart; i < maxDestEnd; i += 1) {
-      const ch = text[i]
-      if (ch === ')') {
-        closeParen = i
-        break
-      }
-      if (ch === '#') {
-        inFragment = true
-        continue
-      }
-      if (!inFragment && (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r')) {
-        validDest = false
-        break
-      }
+    const closeParen = nextCloseParen
+    if (closeParen === destStart || closeParen - destStart > MAX_LINK_DEST_LEN) continue
+
+    while (nextHash !== -1 && nextHash < destStart) {
+      nextHash = text.indexOf('#', destStart)
     }
-    if (!validDest || closeParen === -1 || closeParen === destStart) continue
-    const rawDest = text.slice(destStart, closeParen)
-    const { href, fragment } = splitHrefAndFragment(rawDest)
-    if (!href) continue
+    const hrefEnd = nextHash !== -1 && nextHash < closeParen ? nextHash : closeParen
+    if (hrefEnd === destStart) continue
+    const ws = findNextWs(destStart)
+    if (ws !== -1 && ws < hrefEnd) continue
 
     const end = closeParen + 1
     if (beginsInside(skipped, open) || overlaps(wikiRanges, open, end)) continue
+    const href = text.slice(destStart, hrefEnd)
+    const fragment = hrefEnd < closeParen ? text.slice(hrefEnd, closeParen) : ''
     inlineRanges.push([open, end])
     inlineLinks.push({
       syntax: 'markdown',
@@ -1038,6 +1070,8 @@ function scanInlineMarkdownLinks(text, skipped, wikiRanges, beginsInside, overla
       range: { start: open, end },
       targetRange: { start: destStart, end: destStart + href.length },
     })
+    cursor = end
+    floor = end
   }
   return { inlineLinks, inlineRanges }
 }
@@ -1087,7 +1121,7 @@ function scanReferenceMarkdownLinks(text, skipped, consumed, refDefs, beginsInsi
 
     // Full (`[text][ref]`, `![][ref]`) or collapsed (`[ref][]`) reference link.
     if (text[close + 1] === '[') {
-      const maxSecond = Math.min(text.length, close + 2 + MAX_LINK_LABEL_LEN)
+      const maxSecond = Math.min(text.length, close + 2 + MAX_LINK_LABEL_LEN + 1)
       let close2 = -1
       for (let i = close + 2; i < maxSecond; i += 1) {
         const ch = text[i]
@@ -1251,10 +1285,15 @@ function inlineCodeRanges(text, from, to, ranges) {
   }
 }
 
-// Every ordinary link occurrence in one Markdown text, in source order.
+// Ordinary link occurrences in one Markdown text, in source order.
 // `range` covers the whole construct and `targetRange` the written target, as
 // half-open UTF-16 offsets into the text exactly as read; byte offsets are
 // added by the resolver once the source is known to round-trip as UTF-8.
+// Inline links and wikilinks emit one entry per occurrence; reference-style
+// Markdown links are coalesced once per referenced definition and anchored at
+// the definition's `defRange` / `targetRange` so downstream provenance and
+// rewriters update shared definitions cleanly without overlapping byte edits.
+// Supported bounds: labels up to 999 chars and destinations up to 4,096 chars.
 export function scanMarkdownLinks(raw) {
   const text = String(raw ?? '')
   const skipped = mergeSortedRanges(unscannedRanges(text))

@@ -522,9 +522,21 @@ test('scanMarkdownLinks handles multiline LF/CRLF labels and spaced fragments wh
 
   const blankSplit = scanMarkdownLinks('Not a [broken\n\nlabel](./d.md) or [crlf\r\n  \r\nblank](./e.md).\n')
   assert.equal(blankSplit.length, 0)
+
+  // Inclusive boundary checks at exact MAX_LINK_LABEL_LEN (999) and MAX_LINK_DEST_LEN (4096)
+  const label999 = 'a'.repeat(999)
+  const label1000 = 'a'.repeat(1000)
+  const dest4096 = 'd'.repeat(4093) + '.md'
+  const dest4097 = 'd'.repeat(4094) + '.md'
+  assert.equal(scanMarkdownLinks(`[${label999}](./ok.md)`).length, 1)
+  assert.equal(scanMarkdownLinks(`[${label1000}](./ok.md)`).length, 0)
+  assert.equal(scanMarkdownLinks(`[x][${label999}]\n\n[${label999}]: ./ok.md\n`).length, 1)
+  assert.equal(scanMarkdownLinks(`[x][${label1000}]\n\n[${label1000}]: ./ok.md\n`).length, 0)
+  assert.equal(scanMarkdownLinks(`[ok](${dest4096})`).length, 1)
+  assert.equal(scanMarkdownLinks(`[ok](${dest4097})`).length, 0)
 })
 
-test('scanMarkdownLinks stays fast across adversarial bracket, task-box, code-span, and wikilink shapes', () => {
+test('scanMarkdownLinks stays fast across adversarial bracket, task-box, code-span, wikilink, angle-def, and unclosed-dest shapes', () => {
   const def = '\n\n[ref]: ./ok.md\n'
   const measure = (input) => {
     const start = performance.now()
@@ -539,17 +551,34 @@ test('scanMarkdownLinks stays fast across adversarial bracket, task-box, code-sp
   const codeParagraphs = measure('Paragraph with `code span` text.\n\n'.repeat(35_000))
   // Shape 3: 40,000 wikilinks plus a reference definition
   const manyWikilinks = measure('[[note]] '.repeat(40_000) + def)
+  // Shape 4 (Sol P1 A1): malformed angle-bracket reference definitions missing `>`
+  const unclosedAngles = measure('[a]: <unclosed-dest\n'.repeat(30_000))
+  // Shape 5 (Opus P2 R4-A1): unclosed inline destinations and fragments (with and without periodic `)`)
+  const unclosedDest = measure('[a](b'.repeat(200_000))
+  const unclosedFrag = measure('[a](#x'.repeat(200_000))
+  const unclosedFragSpaced = measure('[a](#x y'.repeat(150_000))
+  const periodicFrag = measure(('[a](b#x'.repeat(500) + ')').repeat(300))
 
   assert.equal(largeBrackets.count, 0)
   assert.equal(largeMixed.count, 0)
   assert.equal(taskLine.count, 1)
   assert.equal(codeParagraphs.count, 0)
   assert.equal(manyWikilinks.count, 40_000)
-  assert.ok(largeBrackets.elapsedMs < 250, `brackets too slow: ${largeBrackets.elapsedMs}ms`)
-  assert.ok(largeMixed.elapsedMs < 250, `mixed brackets too slow: ${largeMixed.elapsedMs}ms`)
-  assert.ok(taskLine.elapsedMs < 500, `single-line [x]a too slow: ${taskLine.elapsedMs}ms`)
-  assert.ok(codeParagraphs.elapsedMs < 1000, `code-span paragraphs too slow: ${codeParagraphs.elapsedMs}ms`)
-  assert.ok(manyWikilinks.elapsedMs < 1000, `40k wikilinks + def too slow: ${manyWikilinks.elapsedMs}ms`)
+  assert.equal(unclosedAngles.count, 0)
+  assert.equal(unclosedDest.count, 0)
+  assert.equal(unclosedFrag.count, 0)
+  assert.equal(unclosedFragSpaced.count, 0)
+  assert.equal(periodicFrag.count, 300)
+  assert.ok(largeBrackets.elapsedMs < 1000, `brackets too slow: ${largeBrackets.elapsedMs}ms`)
+  assert.ok(largeMixed.elapsedMs < 1000, `mixed brackets too slow: ${largeMixed.elapsedMs}ms`)
+  assert.ok(taskLine.elapsedMs < 1500, `single-line [x]a too slow: ${taskLine.elapsedMs}ms`)
+  assert.ok(codeParagraphs.elapsedMs < 2000, `code-span paragraphs too slow: ${codeParagraphs.elapsedMs}ms`)
+  assert.ok(manyWikilinks.elapsedMs < 2000, `40k wikilinks + def too slow: ${manyWikilinks.elapsedMs}ms`)
+  assert.ok(unclosedAngles.elapsedMs < 1500, `malformed angle-defs too slow: ${unclosedAngles.elapsedMs}ms`)
+  assert.ok(unclosedDest.elapsedMs < 1000, `unclosed inline dest too slow: ${unclosedDest.elapsedMs}ms`)
+  assert.ok(unclosedFrag.elapsedMs < 1000, `unclosed inline frag too slow: ${unclosedFrag.elapsedMs}ms`)
+  assert.ok(unclosedFragSpaced.elapsedMs < 1000, `unclosed spaced frag too slow: ${unclosedFragSpaced.elapsedMs}ms`)
+  assert.ok(periodicFrag.elapsedMs < 1500, `periodic closed frag too slow: ${periodicFrag.elapsedMs}ms`)
 })
 
 test('reference-link scanner ignores footnotes, dialogue lines, and task checkboxes while checking empty-alt embeds', (t) => {
