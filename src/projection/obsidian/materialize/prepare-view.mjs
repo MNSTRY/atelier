@@ -55,7 +55,7 @@ async function runCooperatively(iterator, options) {
 
 
 import { createHash } from 'node:crypto'
-import { unclosedFenceAtEnd } from '../../../graph/knowledge-graph.mjs'
+import { normalizeWikilinkTarget, unclosedFenceAtEnd, unescapeMarkdownDest } from '../../../graph/knowledge-graph.mjs'
 import {
   DERIVED_RELATION_TYPE, IDENTITY_KEYS, RELATION_TYPES, SCOPE_PRIMITIVES, assertObsidianContract, identityLineTexts, identitySuffix, manifestLayoutVersion, readableTitle,
   selectScope,
@@ -250,11 +250,11 @@ function linkEdits({ source, lens, occurrences, emittedTarget }) {
     const written = source.subarray(targetRange.byteStart, targetRange.byteEnd).toString('utf8')
     const target = emittedTarget(occurrence)
     if (occurrence.syntax === 'markdown') {
-      if (written !== occurrence.href) refuse('mixed-read', 'source bytes under a canonical link differ from the link the graph read')
+      if (unescapeMarkdownDest(written) !== occurrence.href) refuse('mixed-read', 'source bytes under a canonical link differ from the link the graph read')
       edits.push({ ...target.key, start: targetRange.byteStart, end: targetRange.byteEnd, emitted: utf8(target.markdown) })
     } else if (occurrence.syntax === 'wikilink') {
       const whole = source.subarray(range.byteStart, range.byteEnd).toString('utf8')
-      if (written.trim() !== occurrence.href || !whole.startsWith('[[') || !whole.endsWith(']]')) {
+      if (normalizeWikilinkTarget(written) !== occurrence.href || !whole.startsWith('[[') || !whole.endsWith(']]')) {
         refuse('mixed-read', 'source bytes under a canonical link differ from the link the graph read')
       }
       edits.push({ ...target.key, start: targetRange.byteStart, end: targetRange.byteEnd, emitted: utf8(target.wikilink) })

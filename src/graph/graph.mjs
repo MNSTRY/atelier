@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { commandProject, gitRemoteUrl, loadRepoAccess, remoteHost, writeJson } from '../project/config.mjs'
+import { commandProject, loadRepoAccess, writeJson } from '../project/config.mjs'
 import { VALID_AUDIENCES as PROJECTION_AUDIENCES } from '../projection/policy.mjs'
 import {
   REPO_ACCESS_SCHEMA,
@@ -10,6 +10,7 @@ import {
   parseYamlSubset,
   runGraphSteps,
 } from './knowledge-graph.mjs'
+import { projectGraphArtifact, strictLinkErrorsFromResult, validateGraphFlags } from './cli-helpers.mjs'
 
 export { createGraphFileCache }
 
@@ -72,52 +73,6 @@ function canonicalInput(project) {
         : [],
     },
   }
-}
-
-function compatibilityError(message) {
-  return String(message)
-    .replace(': missing non-Markdown sidecar ', ': non-Markdown source requires sidecar ')
-    .replace(/: active orphan sidecar has no adjacent source .+$/, ': sidecar has no matching source asset')
-}
-
-function compatibilityNode(node) {
-  return {
-    id: node.id,
-    title: node.title,
-    summary: node.summary,
-    repo: node.repo,
-    path: node.path,
-    type: node.kgType,
-    status: node.status,
-    audience: node.audience,
-    ...(node.classification === 'unclassified'
-      ? { classification: 'unclassified', classificationReason: node.classificationReason }
-      : {}),
-    tags: node.tags,
-    relations: node.relations,
-    repoAccess: node.repoAccess,
-  }
-}
-
-function compatibilityDiagnostic(diagnostic) {
-  if (diagnostic.code === 'unclassified-content') return diagnostic
-  return {
-    severity: diagnostic.severity,
-    code: 'audience-wider-repo-boundary',
-    node: diagnostic.node,
-    message: diagnostic.message,
-  }
-}
-
-function externalRepos(project) {
-  return (project.repos ?? [])
-    .filter((repo) => repo.external)
-    .map((repo) => ({
-      name: repo.name,
-      path: repo.path ?? null,
-      remoteHost: remoteHost(gitRemoteUrl(repo.path)),
-    }))
-    .sort((a, b) => String(a.name).localeCompare(String(b.name)))
 }
 
 function* canonicalBuildSteps(project, overrides = {}) {
@@ -192,32 +147,7 @@ export function* buildCanonicalGraphSteps(project, { isLinkTargetEligible, isAss
   }
 }
 
-export function buildGraph(project) {
-  const { input, result } = canonicalBuild(project)
-  const canonical = result.workspaceGraph ?? { nodes: [], edges: [], diagnostics: [] }
-  const nodes = canonical.nodes.map(compatibilityNode)
-  // The legacy artifact exposes declared relations only. Derived Markdown-link
-  // edges remain available from buildKnowledgeGraph without changing this API.
-  const edges = canonical.edges.filter((edge) => edge.declared === true)
-  const diagnostics = canonical.diagnostics.map(compatibilityDiagnostic)
-  const errors = [...input.missing, ...result.errors.map(compatibilityError)]
-
-  return {
-    schema: 'mnstry.atelier-knowledge-graph@v1',
-    generatedAt: 'deterministic',
-    project: path.basename(project.workspaceRoot),
-    counts: { nodes: nodes.length, edges: edges.length, diagnostics: diagnostics.length },
-    nodes,
-    edges,
-    diagnostics,
-    external: externalRepos(project),
-    errors,
-  }
-}
-
-// Machine-local ignored-sidecar observations stay outside generated artifacts.
-export function ignoredSidecarWarnings(project) {
-  const { result } = canonicalBuild(project)
+function ignoredSidecarWarningsFromResult(result) {
   return (result.ignoredSidecars ?? []).map((found) => ({
     severity: 'warning',
     code: 'ignored-sidecar',
@@ -228,16 +158,54 @@ export function ignoredSidecarWarnings(project) {
   }))
 }
 
+function buildGraphFromCanonical(project, input, result) {
+  const canonical = result.workspaceGraph ?? { nodes: [], edges: [], diagnostics: [] }
+  const projected = projectGraphArtifact(project, {
+    nodes: canonical.nodes,
+    edges: canonical.edges,
+    diagnostics: canonical.diagnostics,
+    errors: result.errors,
+  })
+  return {
+    ...projected,
+    errors: [...input.missing, ...projected.errors],
+  }
+}
+
+export function buildGraph(project) {
+  const { input, result } = canonicalBuild(project)
+  return buildGraphFromCanonical(project, input, result)
+}
+
+// Machine-local ignored-sidecar observations stay outside generated artifacts.
+export function ignoredSidecarWarnings(project) {
+  const { result } = canonicalBuild(project)
+  return ignoredSidecarWarningsFromResult(result)
+}
+
 export function runGraphCommand(argv = process.argv.slice(2)) {
+  const flagError = validateGraphFlags(argv, { allowValidate: false })
+  if (flagError) {
+    console.error(flagError)
+    process.exit(2)
+  }
   const check = argv.includes('--check')
+  const strictLinks = argv.includes('--strict-links')
   const project = commandProject({ argv })
-  const graph = buildGraph(project)
-  for (const warning of ignoredSidecarWarnings(project)) console.warn(`warning: ${warning.message}`)
+  const { input, result } = canonicalBuild(project)
+  const graph = buildGraphFromCanonical(project, input, result)
+  const ignoredSidecars = ignoredSidecarWarningsFromResult(result)
+  const strictLinkErrors = strictLinkErrorsFromResult(result)
+  for (const warning of ignoredSidecars) console.warn(`warning: ${warning.message}`)
   if (graph.errors.length) {
     console.error(graph.errors.join('\n'))
     if (graph.errors.some((error) => error.includes(': non-Markdown source requires sidecar '))) {
       console.error('Next: run atelier enroll documents with the same --project path to write private sidecars for documents that have none, review them, then rerun atelier graph.')
     }
+    process.exit(1)
+  }
+  if (strictLinks && strictLinkErrors.length) {
+    console.error(strictLinkErrors.join('\n'))
     process.exit(1)
   }
   if (check) {

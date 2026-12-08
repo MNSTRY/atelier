@@ -256,6 +256,126 @@ reported. An external relation target has no local record and is skipped.
 Programmatic callers use `inspectGraphStructure(graph)` from
 `@mnstry/atelier/graph/structure` on the value `buildGraph` returns.
 
+## Source Origin and Strict Link Checks
+
+Markdown records may optionally declare `kg.origin` in front matter using the
+closed vocabulary: `human-authored`, `collected-reference`, `machine-summary`,
+`machine-metadata`, `human-decision`, or `unknown`. This is an unverified
+self-declared provenance assertion (not cryptographic proof of authorship);
+omitted origins default to `unknown` via `resolveNodeOrigin(node)`.
+`atelier knowledge context --question "..." --origins LIST` filters retrieval to
+records matching the comma-separated origin list (blank entries are refused),
+records the normalized filter in `filters.origins` and `coverage.filteredByOrigin`,
+and reports any eligible `supersedes` edge whose superseding source was excluded
+under budget-bounded `filteredSupersessions` (with `coverage.staleSupersededWarning`
+and `coverage.filteredSupersessionsUnlisted` when truncated). Non-Markdown v1
+sidecars (`mnstry.source-sidecar@v1`) remain closed and do not carry `kg.origin`.
+Note that `origin` carries two distinct vocabularies across graph records: node
+`origin` names source provenance (`SOURCE_ORIGINS`), while canonical edge `origin`
+names link provenance (`'declared'` vs `'ordinary-link'`).
+
+Passing `--strict-links` to `atelier graph` or `atelier graph --validate` fails
+closed (exit 1) when local inline Markdown links, reference-style Markdown links,
+or wikilinks report `link-target-unresolved`, `link-target-outside-enrolled-roots`,
+`link-target-ambiguous`, `link-href-malformed`, `link-source-not-utf8`, or
+`link-exceeds-scanner-limit` in the same canonical build. Ordinary links must
+resolve to enrolled documents; non-Markdown assets must use embed syntax (`![]()`
+or `![[]]`). Scanner bounds are measured in UTF-16 code units (inclusive: 999
+UTF-16 code units for link labels, 4,096 UTF-16 code units for destinations, and
+1,024 UTF-16 code units for inline titles); closed non-fragment links
+exceeding any bound emit `link-exceeds-scanner-limit` rather than being silently
+ignored. The scanner implements a sub-quadratic (`O(N log N)` overall due to
+binary-searched multi-segment offset mapping and final occurrence sorting, with
+amortized linear scanning per block) CommonMark 0.31.2 Appendix A Phase 1 ->
+Phase 2 + GFM §4.10/§5.3 block-structure and inline link scanner (recognizing
+LF, CRLF, and standalone CR line endings while retaining exact original UTF-16
+source offsets). Phase 1 tracks a real container stack (`blockquote` and `list`
+frames with monotone tab-exact column advancement per CommonMark §2.2, §5.1,
+§5.2, and §5.3 and O(1) blank-line list-run jumps across nested quote/list
+frames), strips leading §4.7 link reference definitions from paragraphs,
+records first-list-paragraph GFM §5.3 task-list checkboxes (inspecting a lazy
+second line only when the first line holds `[ ]`/`[x]`/`[X]` with no trailing
+text, covering empty-item next-line and multiline task items while keeping
+non-interrupting `2. [x]` and terminal `- [x]` as references), and emits clean
+logical inline blocks with container prefixes and continuation indentation
+stripped. Mutual block ownership covers fenced code blocks and HTML block types
+1–7 per CommonMark §4.6 (at root, inside list items, and inside block quotes,
+with their bodies unscanned; same-container type-7 HTML tags never interrupt an
+open paragraph — even a definition-only one — matching CommonMark.js and
+micromark, while an O(1)-amortized incremental check permits an outdented lazy
+type-7 tag to open an HTML block when the unmatched inner container held only
+complete §4.7 definitions, keeping that block inside the unmatched inner
+container so the next outdented line closes it rather than swallowing following
+links, matching micromark), GFM §4.10 tables (at root and inside list items and
+block quotes, giving interrupting list markers precedence over table delimiters,
+keeping an accepted table header row out of definition extraction, enforcing
+header indent `<= 3`, delimiter/cell matching, capping emitted body cells at the
+header column count, and terminating tables on type-7 HTML, list markers, and
+4-space indented code), ATX/Setext headings after open paragraphs, thematic
+breaks, and consecutive or multi-line §4.7 reference definitions (multi-line
+labels up to 999 logical characters with CommonMark 0.31.2 §6.3 Unicode
+CaseFolding label normalization intentionally keeping dotless `ı` U+0131
+distinct from `I` — differing on purpose from `markdown-it`, `micromark`, and
+`commonmark.js`, which fold `ı` to `I` via `.toUpperCase()` — next-line
+destinations, multi-line titles, empty `<>` destinations per CommonMark Example
+200, unangled destinations with balanced parentheses, first-definition label
+reservation before destination-limit filtering, and stopping stripping on
+overlong >999-unit root labels so visible inline links remain scannable).
+Phase 2 runs a single left-to-right pass over each logical inline block (mapping
+U+0000 NUL to U+FFFD per CommonMark §2.3 via shared `normalizeMarkdownNul` while
+preserving exact UTF-16 source offsets, with wikilink `targetRange` anchored to
+the JS `.trim()`-trimmed target text via shared `normalizeWikilinkTarget` so
+leading/trailing Unicode whitespace, surrounding line breaks, and container
+prefixes such as `> ` / `- > ` stay outside rewritten target spans; wikilink
+targets with literal interior line breaks inside multi-line filenames still
+resolve in the graph when enrolled, while contiguous-byte Obsidian
+materialization rewrites treat interior line-break splits as outside rewrite
+support) using a real CommonMark §6.3 bracket stack
+with strictly O(1)-amortized outer-link deactivation across both link and image
+frames and §6.4 image alt-text flattening (so outer links wrapping inline or
+reference-style images emit both, while links/images/wikilinks nested inside a
+resolved image's alt text are suppressed), pre-indexed §6.1 inline code spans,
+strictly block-bounded §6.5 URI/email autolinks and §6.6 inline raw HTML
+(including `<!` + ASCII letter declarations per CommonMark 0.31.2) with monotone
+delimiter cursors and attribute failure memoization, strict §6.3 inline
+destinations (angle-bracketed or balanced-parenthesis without unangled spaces,
+including empty `<>` / `()` destinations and quoted/multiline titles across
+container continuations), full/collapsed/shortcut references (rejecting
+whitespace-only second brackets like `[c][\n]`, falling back to shortcuts on
+invalid `(` tails such as `[a](note text)` or `[a](#x y)`, and measuring 999
+logical-char labels after continuation indentation removal), balanced literal
+brackets and nested malformed inner syntax inside outer labels, backslash
+punctuation escapes, and Obsidian wikilinks (`[[target]]` / `![[target]]`, which
+take precedence over a bare identically named inner shortcut reference
+`[target]` while yielding to adjacent inline link destinations `(...)`, defined
+reference labels `[ref]`, or adjacent `[` constructs when the complete raw inner
+label is a live reference such as `[[a]][]`, `[[a|b]][]`, or
+`[[a#Part]][z](./ok.md)`, and never closing across code spans or inline HTML,
+using isolated monotone speculative lookahead cursors). Note on GFM §5.3
+task-list checkboxes: outdented lazy continuations starting with a standalone
+type-7 HTML tag (`- [x]\n<m>`) do not supply task continuation content, matching
+`micromark` GFM so `[x]` remains checked as a reference link (whereas GitHub's
+server renderer additionally treats `- [x]\nfoo` as a link rather than a
+checkbox).
+Outside the scanner subset:
+4-space indented code blocks (their link-like text remains scanned to preserve pinned
+pre-existing behavior, though indented code still participates in Phase 1 block
+transitions and closes active GFM tables), reference definitions owned by
+containers (explicit container-owned `> [r]: ...` / `- [r]: ...` definitions
+participate in block-boundary classification, CommonMark first-definition
+label precedence, and inner-reference deactivation of enclosing links, while
+their own targets remain excluded from graph edges; 4+-column lazy continuations
+inside an unmatched inner container like `> 12345. [c]: <>\n>     [r]: ...` stay
+container-owned and excluded without shadowing a subsequent root definition,
+whereas root-owned continuation lines and unindented col `<= 3` top-level
+definitions immediately following a definition-only container still resolve as
+top-level definitions),
+Obsidian table-escaped wikilink aliases (`[[note\|alias]]`), and
+HTML entity decoding in destinations. Note that Obsidian
+materialization closes unclosed root and list-indented fences at EOF, not
+unclosed fences inside block quotes or unclosed HTML comments or raw HTML
+blocks. Any unrecognized flag exits 2.
+
 ## Projection Rules
 
 The graph feeds local views, readiness reports, and dry-run exports. A local

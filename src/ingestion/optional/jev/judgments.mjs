@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {extractSourceDeduplicationKey} from '../../digest.mjs';
 
 // These are adapter limits, not a new knowledge, consent or decision canonical.
 export const LIMITS = Object.freeze({questionsPerRequest: 8, judgments: 128,
@@ -171,4 +172,58 @@ export function prepareIngestionJudgments(input, contracts, {model = 'jev-1.13.0
 }
 export function requirePrepared(batch, model) {
   requireThat(prepared.get(batch)?.model === model, 'fresh-prepared-batch-required');
+}
+
+// Offline pre-flight estimator for high-volume triage runs. Never performs network I/O
+// or assumes vendor pricing; reports both token volume and expected human review burden.
+export function estimateJevTriageBudget(
+  sources = [],
+  { avgTokensPerSource = 500, usdPerMillionInputTokens = null, estimatedAmbiguityRate = 0.1 } = {},
+) {
+  requireThat(Array.isArray(sources), 'sources-array-required');
+  requireThat(Number.isFinite(avgTokensPerSource) && avgTokensPerSource > 0, 'positive-avg-tokens-required');
+  requireThat(
+    usdPerMillionInputTokens === null || (Number.isFinite(usdPerMillionInputTokens) && usdPerMillionInputTokens >= 0),
+    'non-negative-price-required',
+  );
+  requireThat(
+    Number.isFinite(estimatedAmbiguityRate) && estimatedAmbiguityRate >= 0 && estimatedAmbiguityRate <= 1,
+    'ambiguity-rate-range-required',
+  );
+  const seenKeys = new Set();
+  let uniqueSources = 0;
+  let duplicateSourcesSkipped = 0;
+  let estimatedInputTokens = 0;
+  for (const source of sources) {
+    const dedupKey = extractSourceDeduplicationKey(source);
+    if (dedupKey) {
+      if (seenKeys.has(dedupKey)) {
+        duplicateSourcesSkipped += 1;
+        continue;
+      }
+      seenKeys.add(dedupKey);
+    }
+    uniqueSources += 1;
+    const rawBytes = source?.inputBytes ?? source?.bytes;
+    const byteTokens =
+      typeof rawBytes === 'number' && Number.isFinite(rawBytes) && rawBytes > 0
+        ? Math.ceil(rawBytes / 4)
+        : avgTokensPerSource;
+    estimatedInputTokens += byteTokens;
+  }
+  const estimatedInputUsd =
+    usdPerMillionInputTokens === null
+      ? null
+      : Number(((estimatedInputTokens / 1_000_000) * usdPerMillionInputTokens).toFixed(6));
+  const estimatedHumanReviewItems = Math.ceil(uniqueSources * estimatedAmbiguityRate);
+  return freeze({
+    totalSources: sources.length,
+    uniqueSources,
+    duplicateSourcesSkipped,
+    estimatedInputTokens,
+    estimatedInputUsd,
+    estimatedHumanReviewItems,
+    estimateNotice:
+      'Offline pre-flight estimate only; actual provider tokens, retries, and human review time must be measured on real runs.',
+  });
 }

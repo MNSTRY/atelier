@@ -3,6 +3,8 @@
 // fixture; nothing here reimplements a graph or plan rule. The expected
 // before/after states come from the shipped expected-summary fixture.
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -452,4 +454,77 @@ test('installed workshop revision preserves containment under a linked ancestor'
   assert.equal(result.baselinePlanPreserved, true)
   assert.equal(result.fullKnowledgeHealthJourneyQualified, false)
   assert.equal(result.humanAcceptance, false)
+})
+
+test('ruleIdentity file pins match installed bytes, Git blob OIDs, and commit/tree membership when present', (t) => {
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+  // Compute exact Git blob SHA-1 directly from file bytes so packaged archives
+  // without a .git directory still verify byte length, SHA-256, and Git blob OID.
+  const gitBlobOid = (bytes) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
+  for (const pin of ruleIdentity.files) {
+    const filePath = path.join(repoRoot, pin.path)
+    const bytes = fs.readFileSync(filePath)
+    assert.equal(bytes.length, pin.bytes, `byte length mismatch for ${pin.path}`)
+    assert.equal(assessmentDigest(bytes), pin.sha256, `sha256 mismatch for ${pin.path}`)
+    assert.equal(gitBlobOid(bytes), pin.blob, `computed git blob OID mismatch for ${pin.path}`)
+  }
+  const inGit = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8' })
+  if (inGit.status !== 0 || inGit.stdout.trim() !== 'true') {
+    t.diagnostic('skipping git commit/tree lookup outside a git checkout (bytes, sha256, and computed blob OIDs verified)')
+    return
+  }
+  const shallow = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).trim()
+  const isPullRequestCi = process.env.GITHUB_EVENT_NAME === 'pull_request' && shallow !== 'true'
+  // Determine whether this PR actually touches rule-identity.mjs or any pinned
+  // file relative to the PR base. On future PRs opened after a squash-merge of
+  // an earlier pin PR, neither the historical commit nor tree exists in Git and
+  // the new PR does not touch the pinned files, so those PRs keep the explicit
+  // squash fallback while any PR modifying rule-identity.mjs or a pinned file
+  // hard-asserts exact commit -> tree -> blob membership.
+  let prTouchesPinnedFiles = false
+  let prMergeBaseResolved = false
+  if (isPullRequestCi) {
+    const watchedPaths = new Set(['src/knowledge-health/rule-identity.mjs', ...ruleIdentity.files.map((p) => p.path)])
+    const baseCandidates = []
+    if (process.env.GITHUB_BASE_REF) {
+      baseCandidates.push(`origin/${process.env.GITHUB_BASE_REF}`, process.env.GITHUB_BASE_REF)
+    }
+    const parents = spawnSync('git', ['-C', repoRoot, 'rev-list', '--parents', '-n', '1', 'HEAD'], { encoding: 'utf8' })
+    const parentIds = parents.status === 0 ? parents.stdout.trim().split(/\s+/).slice(1) : []
+    if (parentIds.length >= 2) baseCandidates.push(parentIds[0])
+    baseCandidates.push('origin/main', 'main', 'HEAD~1')
+    for (const candidate of baseCandidates) {
+      const mb = spawnSync('git', ['-C', repoRoot, 'merge-base', candidate, 'HEAD'], { encoding: 'utf8' })
+      if (mb.status !== 0) continue
+      const diff = spawnSync('git', ['-C', repoRoot, 'diff', '--name-only', `${mb.stdout.trim()}..HEAD`], { encoding: 'utf8' })
+      if (diff.status !== 0) continue
+      prMergeBaseResolved = true
+      const changed = diff.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      prTouchesPinnedFiles = changed.some((file) => watchedPaths.has(file))
+      break
+    }
+    if (!prMergeBaseResolved) {
+      t.diagnostic('pull_request CI could not resolve a merge-base candidate; falling back to unconditional byte/SHA-256/blob-OID verification if historical pin objects are absent')
+    }
+  }
+  const hasTree = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.tree}^{tree}`], { stdio: 'ignore' })
+  const hasCommit = spawnSync('git', ['-C', repoRoot, 'cat-file', '-e', `${ruleIdentity.commit}^{commit}`], { stdio: 'ignore' })
+  // Require exact commit -> tree -> blob membership whenever either pinned object
+  // exists in Git OR this full-history PR touches rule-identity.mjs or a pinned
+  // file. On post-squash main, shallow clones, or unrelated future PRs where both
+  // historical objects are absent, emit an explicit diagnostic while the
+  // unconditional byte/SHA-256/blob-OID checks above hold.
+  if (!(isPullRequestCi && prTouchesPinnedFiles) && hasCommit.status !== 0 && hasTree.status !== 0) {
+    t.diagnostic(`skipping historical commit/tree lookup (${ruleIdentity.commit}/${ruleIdentity.tree} not reachable in this checkout; file bytes, sha256, and git blob OIDs verified)`)
+    return
+  }
+  assert.equal(hasCommit.status, 0, `pinned commit ${ruleIdentity.commit} must exist in PR/reachable checkout`)
+  assert.equal(hasTree.status, 0, `pinned tree ${ruleIdentity.tree} must exist in PR/reachable checkout`)
+  const commitTree = execFileSync('git', ['-C', repoRoot, 'rev-parse', `${ruleIdentity.commit}^{tree}`], { encoding: 'utf8' }).trim()
+  assert.equal(commitTree, ruleIdentity.tree, 'ruleIdentity.commit must resolve to ruleIdentity.tree')
+  for (const pin of ruleIdentity.files) {
+    const entry = execFileSync('git', ['-C', repoRoot, 'ls-tree', ruleIdentity.tree, pin.path], { encoding: 'utf8' }).trim()
+    const treeBlob = entry.split(/\s+/)[2]
+    assert.equal(treeBlob, pin.blob, `tree ${ruleIdentity.tree} must contain pinned blob for ${pin.path}`)
+  }
 })

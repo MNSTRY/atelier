@@ -14,6 +14,24 @@ A person defines the task and scope, an agent can propose a lesson, and the
 person reviews its wording and consequences. Evidence can be represented before
 acceptance. Only accepted, activated content is eligible for task context.
 
+### Preserve reason, scope, and exceptions on every correction
+
+A single edit to a draft does not by itself state whether the person corrected a
+factual mistake in one equipment log, enforced a private audience boundary, or
+expressed a scoped formatting preference for weekly loan summaries (with an
+exception for full maintenance reports). Record the reason and keep one-off
+corrections scoped to the specific work unless a person explicitly approves a
+proposal with its scope and exceptions.
+
+> **Backup and multi-machine note:** `.atelier-local/learning/` is ignored and
+> untracked by Git by default. Pushing or cloning the Git repository moves
+> tracked workspace files, not the private learning journal. Keep a separate
+> private backup of `.atelier-local/learning/`, or pipe
+> `{"workspaceId":"..."}` into `atelier learn export` and store the stdout JSON
+> privately. The CLI has no `import` command; `verifyLearningExportBundle`
+> in `@mnstry/atelier/learning` verifies exported archives (digests, bounds,
+> authority invariants, and full history replay) without activating remote lessons.
+
 ## Records and authority
 
 Four kinds of records describe the main path:

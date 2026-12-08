@@ -94,6 +94,33 @@ A graph edge proves neither semantic truth nor execution permission. Record
 counterevidence, corrections, and the conditions where a lesson should not be
 reused. Later reuse should help an actual new task; retention alone is not use.
 
+### Structure, provenance, and judgment stay separate
+
+Enroll large file collections progressively rather than running a model across
+every file upfront: register collection scope and locations first, index active
+Markdown locally second, and add declared relationships, `GraphMark` records,
+and reviewed learning decisions only where real work requires them. Keeping
+source records and personal marks in separate records ensures that rebuilding a
+compiled graph from source files leaves separate mark records untouched.
+
+Keep two kinds of staleness distinct: **source freshness** (an underlying file's
+bytes changed since indexing) and **decision validity** (an unchanged note was
+replaced by a newer decision linked with `supersedes`; age alone does not retire
+a decision).
+
+When a source declares `kg.origin` (`human-authored`, `collected-reference`,
+`machine-summary`, `machine-metadata`, `human-decision`, or `unknown`), Atelier
+retains that self-declared label in the graph and in `atelier knowledge context`
+output. Omitted origins default to `unknown` rather than being guessed.
+
+For repository read boundaries and audience limits, see
+[audience visibility](../blocks/audience-visibility.md) and
+[repo boundary guard](../reference/repo-boundary-guard.md). Separately,
+`.atelier-local/learning/` is ignored by Git by default, so cloning a
+repository restores tracked files and does not copy the local learning journal;
+back up `.atelier-local/learning/` privately or pipe `{"workspaceId":"..."}` to
+`atelier learn export` and store the stdout archive privately.
+
 ## Bounded context and honest accounting
 
 `context --mode lexical` ranks active, classified Markdown by matches in titles,

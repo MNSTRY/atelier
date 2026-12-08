@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { canonicalize } from '../attestation/jcs.mjs';
 import { withPrivateLock, publishPrivateFile, createVerifiedFileSequence, isPendingPrivateWrite } from '../project/durable-state.mjs';
 import { ensureContainedPrivateDirectory, openRegularFileNoFollow } from '../project/private-state.mjs';
-import { learningDigest, boundedLearningValue, validateLearningValue, LEARNING_MAX_BYTES, LEARNING_MAX_EVENTS, LEARNING_MAX_JOURNAL_BYTES, LEARNING_WITHDRAWAL_RESERVE_BYTES, LEARNING_WITHDRAWAL_RESERVE_EVENTS } from './contracts.mjs';
+import { learningDigest, boundedLearningValue, encodedJsonStringBytes, validateLearningValue, LEARNING_MAX_BYTES, LEARNING_MAX_EVENTS, LEARNING_MAX_JOURNAL_BYTES, LEARNING_WITHDRAWAL_RESERVE_BYTES, LEARNING_WITHDRAWAL_RESERVE_EVENTS } from './contracts.mjs';
 export { learningDigest, validateLearningInput, validateLearningValue } from './contracts.mjs';
 
 const prefix = 'mnstry.atelier-learning-';
@@ -269,4 +269,311 @@ export function createLearningStore({ workspaceRoot = process.cwd(), workspaceId
       return seal({ schema: schema('export'), workspaceId, revision: state.revision, visibility: 'private', authority: { authenticated: false, importedActivation: false, automaticPublication: false }, history: state.events, snapshot: publicSnapshot(state) });
     },
   });
+}
+
+export const LEARNING_MAX_EXPORT_SNAPSHOT_BYTES = LEARNING_MAX_JOURNAL_BYTES;
+
+const EXPORT_SNAPSHOT_KEYS = [
+  'schema',
+  'workspaceId',
+  'revision',
+  'observations',
+  'lessons',
+  'decisions',
+  'activations',
+  'withdrawals',
+  'activationStates',
+  'headDigest',
+];
+
+function boundLearningExportSnapshot(snapshot, maxBytes = LEARNING_MAX_EXPORT_SNAPSHOT_BYTES) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    throw new Error('export bundle snapshot must be a plain object');
+  }
+  const proto = Object.getPrototypeOf(snapshot);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new Error('export bundle snapshot must be a plain JSON object');
+  }
+  const topKeys = Reflect.ownKeys(snapshot);
+  if (
+    topKeys.length !== EXPORT_SNAPSHOT_KEYS.length ||
+    !EXPORT_SNAPSHOT_KEYS.every((key) => Object.hasOwn(snapshot, key))
+  ) {
+    throw new Error('export bundle snapshot does not match closed snapshot envelope');
+  }
+
+  const visited = new Set();
+  let approxBytes = 0;
+  const charge = (n) => {
+    approxBytes += n;
+    if (approxBytes > maxBytes) throw new Error('export bundle snapshot exceeds aggregate byte ceiling');
+  };
+
+  function walk(item, depth) {
+    if (depth > 24) throw new Error('export bundle snapshot exceeds depth ceiling');
+    if (item === null) { charge(4); return; }
+    if (typeof item === 'boolean') { charge(item ? 4 : 5); return; }
+    if (typeof item === 'number') {
+      if (!Number.isFinite(item)) throw new Error('export bundle snapshot contains non-finite number');
+      charge(String(item).length);
+      return;
+    }
+    if (typeof item === 'string') {
+      if (item.includes('\u0000') || item.length > LEARNING_MAX_BYTES) {
+        throw new Error('export bundle snapshot contains invalid text');
+      }
+      charge(encodedJsonStringBytes(item, maxBytes - approxBytes + 1));
+      return;
+    }
+    if (typeof item !== 'object' || visited.has(item)) {
+      throw new Error('export bundle snapshot must be acyclic plain JSON');
+    }
+    const isArr = Array.isArray(item);
+    const itemProto = Object.getPrototypeOf(item);
+    if (!isArr && itemProto !== Object.prototype && itemProto !== null) {
+      throw new Error('export bundle snapshot must be plain JSON');
+    }
+    visited.add(item);
+    const keys = Reflect.ownKeys(item);
+    if (isArr) {
+      if (item.length > LEARNING_MAX_EVENTS) {
+        throw new Error('export bundle snapshot array exceeds event ceiling');
+      }
+      if (Object.keys(item).length !== item.length) {
+        throw new Error('export bundle snapshot array must be dense');
+      }
+      charge(2);
+      for (let i = 0; i < item.length; i += 1) {
+        const desc = Object.getOwnPropertyDescriptor(item, i);
+        if (!desc || !desc.enumerable || !Object.hasOwn(desc, 'value')) {
+          throw new Error('export bundle snapshot array must contain plain data');
+        }
+        if (i > 0) charge(1);
+        walk(desc.value, depth + 1);
+      }
+    } else {
+      if (keys.length > 1024) throw new Error('export bundle snapshot object exceeds member ceiling');
+      charge(2);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (typeof key !== 'string') throw new Error('export bundle snapshot must be plain JSON');
+        const desc = Object.getOwnPropertyDescriptor(item, key);
+        if (!desc || !desc.enumerable || !Object.hasOwn(desc, 'value')) {
+          throw new Error('export bundle snapshot must be plain JSON');
+        }
+        charge(encodedJsonStringBytes(key, maxBytes - approxBytes + 1) + 1 + (i > 0 ? 1 : 0));
+        walk(desc.value, depth + 1);
+      }
+    }
+    visited.delete(item);
+  }
+
+  walk(snapshot, 0);
+  if (Buffer.byteLength(canonicalize(snapshot), 'utf8') > maxBytes) {
+    throw new Error('export bundle snapshot exceeds aggregate byte ceiling');
+  }
+}
+
+function readPlainOwnObject(value, expectedKeys, label) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${label} must be a plain object`);
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new Error(`${label} must be a plain JSON object`);
+  }
+  const actualKeys = Reflect.ownKeys(value);
+  if (actualKeys.length !== expectedKeys.length) {
+    throw new Error(`${label} does not match closed envelope`);
+  }
+  const copy = Object.create(null);
+  for (const key of expectedKeys) {
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (!desc || !desc.enumerable || !Object.hasOwn(desc, 'value')) {
+      throw new Error(`${label} does not match closed envelope`);
+    }
+    copy[key] = desc.value;
+  }
+  return copy;
+}
+
+// Verify an exported private learning bundle's outer digest, closed envelope,
+// workspace ID, authority invariants, per-event, snapshot & aggregate byte ceilings,
+// full hash-chained event history, request uniqueness, makeRecord lifecycle replay,
+// and snapshot consistency (matching the on-disk journal reader's invariants).
+// Never throws on malformed or adversarial inputs: always returns `{ ok, errors }`.
+export function verifyLearningExportBundle(rawBundle) {
+  try {
+    const errors = [];
+    const expectedKeys = ['schema', 'workspaceId', 'revision', 'visibility', 'authority', 'history', 'snapshot', 'digest'];
+    let bundle;
+    try {
+      bundle = readPlainOwnObject(rawBundle, expectedKeys, 'export bundle');
+    } catch (err) {
+      return { ok: false, errors: [err.message] };
+    }
+
+    if (typeof bundle.schema !== 'string' || bundle.schema !== schema('export')) {
+      errors.push('unexpected export schema');
+    }
+    if (typeof bundle.workspaceId !== 'string' || validateLearningValue('id', bundle.workspaceId).length > 0) {
+      errors.push('export bundle workspaceId is invalid');
+    }
+    if (typeof bundle.revision !== 'number' || !Number.isSafeInteger(bundle.revision) || bundle.revision < 0) {
+      errors.push('export bundle revision must be a non-negative integer');
+    }
+    if (bundle.visibility !== 'private') errors.push('export bundle visibility must be private');
+
+    let authority;
+    try {
+      authority = readPlainOwnObject(
+        bundle.authority,
+        ['authenticated', 'importedActivation', 'automaticPublication'],
+        'export bundle authority block',
+      );
+      if (
+        authority.authenticated !== false ||
+        authority.importedActivation !== false ||
+        authority.automaticPublication !== false
+      ) {
+        errors.push('export bundle authority block must remain private and non-activating');
+      }
+    } catch {
+      errors.push('export bundle authority block must remain private and non-activating');
+    }
+
+    if (!Array.isArray(bundle.history)) errors.push('export bundle missing history array');
+    else if (bundle.history.length > LEARNING_MAX_EVENTS) errors.push('export bundle exceeds maximum learning events');
+    if (!bundle.snapshot || typeof bundle.snapshot !== 'object' || Array.isArray(bundle.snapshot)) {
+      errors.push('export bundle missing snapshot object');
+    }
+    if (typeof bundle.digest !== 'string') errors.push('export bundle digest must be a string');
+    if (errors.length) return { ok: false, errors };
+
+    // Snapshot and bound every history event and the snapshot once before hashing.
+    const clonedHistory = [];
+    let aggregateEventBytes = 0;
+    for (let i = 0; i < bundle.history.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(bundle.history, i);
+      if (!desc || !desc.enumerable || !Object.hasOwn(desc, 'value')) {
+        return { ok: false, errors: [`event ${i + 1} is not a plain array element`] };
+      }
+      let clonedEvent;
+      try {
+        clonedEvent = boundedLearningValue(desc.value);
+      } catch (err) {
+        return { ok: false, errors: [`event ${i + 1} exceeds learning bounds: ${err.message}`] };
+      }
+      const eventBytes = Buffer.byteLength(canonicalize(clonedEvent) + '\n', 'utf8');
+      if (eventBytes > LEARNING_MAX_BYTES + 1) {
+        return { ok: false, errors: [`event ${i + 1} exceeds per-event byte ceiling`] };
+      }
+      aggregateEventBytes += eventBytes;
+      if (aggregateEventBytes > LEARNING_MAX_JOURNAL_BYTES) {
+        return { ok: false, errors: ['export bundle exceeds aggregate learning journal byte ceiling'] };
+      }
+      clonedHistory.push(clonedEvent);
+    }
+
+    try {
+      boundLearningExportSnapshot(bundle.snapshot);
+    } catch (err) {
+      return { ok: false, errors: [`snapshot exceeds learning bounds: ${err.message}`] };
+    }
+    const clonedSnapshot = structuredClone(bundle.snapshot);
+
+    const sealedView = {
+      schema: bundle.schema,
+      workspaceId: bundle.workspaceId,
+      revision: bundle.revision,
+      visibility: bundle.visibility,
+      authority: {
+        authenticated: authority.authenticated,
+        importedActivation: authority.importedActivation,
+        automaticPublication: authority.automaticPublication,
+      },
+      history: clonedHistory,
+      snapshot: clonedSnapshot,
+    };
+
+    if (learningDigest(sealedView) !== bundle.digest) {
+      return { ok: false, errors: ['export bundle digest mismatch'] };
+    }
+
+    let state = initial(bundle.workspaceId);
+    const seenRequestIds = new Set();
+    for (const event of clonedHistory) {
+      try {
+        valid('event', event);
+      } catch (err) {
+        errors.push(`invalid event schema at revision ${event?.revision ?? state.revision + 1}: ${err.message}`);
+        break;
+      }
+      const expectedRevision = state.revision + 1;
+      if (event.workspaceId !== bundle.workspaceId) {
+        errors.push(`event workspace mismatch at revision ${event.revision}`);
+        break;
+      }
+      if (event.revision !== expectedRevision) {
+        errors.push(`history revision gap: expected ${expectedRevision}, got ${event.revision}`);
+        break;
+      }
+      if (event.id !== `event:${expectedRevision}`) {
+        errors.push(`unexpected event identifier "${event.id}" at revision ${expectedRevision}`);
+        break;
+      }
+      if (event.previousDigest !== state.headDigest) {
+        errors.push(`history hash chain broken at revision ${event.revision}`);
+        break;
+      }
+      if (seenRequestIds.has(event.request.requestId)) {
+        errors.push(`duplicate request identifier "${event.request.requestId}" at revision ${event.revision}`);
+        break;
+      }
+      seenRequestIds.add(event.request.requestId);
+      if (event.requestDigest !== learningDigest({ request: event.request, actor: event.actor })) {
+        errors.push(`request digest mismatch at revision ${event.revision}`);
+        break;
+      }
+      if (typeof event.digest !== 'string' || learningDigest(unsealed(event)) !== event.digest) {
+        errors.push(`event digest mismatch at revision ${event.revision}`);
+        break;
+      }
+      if (!event.record || typeof event.record.digest !== 'string' || learningDigest(unsealed(event.record)) !== event.record.digest) {
+        errors.push(`record digest mismatch at revision ${event.revision}`);
+        break;
+      }
+      try {
+        const expectedRecord = makeRecord(state, event.request, event.actor, event.createdAt);
+        if (canonicalize(expectedRecord) !== canonicalize(event.record)) {
+          errors.push(`record content does not match lifecycle rule at revision ${event.revision}`);
+          break;
+        }
+        state = applyEvent(event, state);
+      } catch (err) {
+        errors.push(`lifecycle replay refused at revision ${event.revision}: ${err.message}`);
+        break;
+      }
+    }
+    if (!errors.length && bundle.revision !== state.revision) {
+      errors.push(`bundle revision ${bundle.revision} does not match replayed revision ${state.revision}`);
+    }
+    if (!errors.length) {
+      const reconstructed = publicSnapshot(state);
+      if (canonicalize(clonedSnapshot) !== canonicalize(reconstructed)) {
+        errors.push('export bundle snapshot does not match replayed history');
+      }
+    }
+    if (errors.length) return { ok: false, errors };
+    return {
+      ok: true,
+      workspaceId: bundle.workspaceId,
+      revision: state.revision,
+      headDigest: state.headDigest,
+      eventCount: clonedHistory.length,
+      errors: [],
+    };
+  } catch (err) {
+    return { ok: false, errors: [`export bundle verification failed: ${err?.message ?? 'invalid input'}`] };
+  }
 }

@@ -22,29 +22,77 @@ export function learningDigest(value) {
   return `sha256:${createHash('sha256').update(canonicalize(value)).digest('hex')}`;
 }
 
+// Exact UTF-8 byte length of a JSON-escaped string (matching RFC 8785 / JSON.stringify)
+// computed incrementally without allocating a large serialized buffer.
+export function encodedJsonStringBytes(str, maxAllowed = Infinity) {
+  let total = 2; // opening and closing quotes
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code === 0x22 || code === 0x5c || code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) {
+      total += 2;
+    } else if (code < 0x20) {
+      total += 6; // \u00XX
+    } else if (code < 0x80) {
+      total += 1;
+    } else if (code < 0x800) {
+      total += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        total += 4;
+        i += 1;
+      } else {
+        total += 6; // lone surrogate escaped as \uXXXX
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      total += 6; // lone low surrogate escaped as \uXXXX
+    } else {
+      total += 3;
+    }
+    if (total > maxAllowed) return total;
+  }
+  return total;
+}
+
 export function boundedLearningValue(value) {
   const visited = new Set();
+  let approxBytes = 0;
+  const charge = (n) => {
+    approxBytes += n;
+    if (approxBytes > LEARNING_MAX_BYTES) throw new Error('learning value exceeds byte ceiling');
+  };
   function walk(item, depth) {
     if (depth > 24) throw new Error('learning value exceeds depth ceiling');
-    if (item === null || typeof item === 'boolean') return;
+    if (item === null) { charge(4); return; }
+    if (typeof item === 'boolean') { charge(item ? 4 : 5); return; }
     if (typeof item === 'string') {
       if (item.includes('\u0000') || item.length > LEARNING_MAX_BYTES) throw new Error('invalid learning text');
+      charge(encodedJsonStringBytes(item, LEARNING_MAX_BYTES - approxBytes + 1));
       return;
     }
-    if (typeof item === 'number' && Number.isFinite(item)) return;
+    if (typeof item === 'number' && Number.isFinite(item)) {
+      charge(String(item).length);
+      return;
+    }
     if (typeof item !== 'object' || visited.has(item)) throw new Error('learning value must be JSON');
     if (!Array.isArray(item) && ![null, Object.prototype].includes(Object.getPrototypeOf(item))) throw new Error('learning value must be plain JSON');
     visited.add(item);
     const keys = Reflect.ownKeys(item);
     if (keys.length > 1024) throw new Error('learning value exceeds member ceiling');
+    const isArr = Array.isArray(item);
+    if (isArr && Object.keys(item).length !== item.length) throw new Error('learning array must be dense');
+    charge(2);
+    let fieldCount = 0;
     for (const key of keys) {
       if (typeof key !== 'string') throw new Error('learning value must be plain JSON');
-      if (Array.isArray(item) && key === 'length') continue;
+      if (isArr && key === 'length') continue;
       const descriptor = Object.getOwnPropertyDescriptor(item, key);
-      if (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) throw new Error('learning value must be plain JSON');
+      if (!descriptor || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) throw new Error('learning value must be plain JSON');
+      if (fieldCount > 0) charge(1);
+      if (!isArr) charge(encodedJsonStringBytes(key, LEARNING_MAX_BYTES - approxBytes + 1) + 1);
+      fieldCount += 1;
       walk(descriptor.value, depth + 1);
     }
-    if (Array.isArray(item) && Object.keys(item).length !== item.length) throw new Error('learning array must be dense');
     visited.delete(item);
   }
   walk(value, 0);
