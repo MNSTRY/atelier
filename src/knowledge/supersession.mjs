@@ -117,7 +117,10 @@ export function resolveSupersessionChains(graph, { eligibleIds = null } = {}) {
 
   // Condensation DAG edges: comp(u) -> comp(v) (Tarjan produces reverse topological order:
   // for every DAG edge c1 -> c2, c2 < c1, so iterating cid = 0..sccs.length-1 processes
-  // successors BEFORE predecessors in O(V + E)!)
+  // successors BEFORE predecessors in O(V + E)!).
+  // Bound tracked terminal IDs per component to MAX_TRACKED_TERMINALS so comb graphs with
+  // a side terminal at every step stay strictly O(V + E) in time and memory.
+  const MAX_TRACKED_TERMINALS = 3
   const bestByComp = new Array(sccs.length).fill(null)
   const terminalsByComp = new Array(sccs.length).fill(null)
   const bestNextByNode = new Map()
@@ -134,8 +137,11 @@ export function resolveSupersessionChains(graph, { eligibleIds = null } = {}) {
         const vCid = compOf.get(v)
         if (vCid === cid) continue
         const childTerminals = terminalsByComp[vCid]
-        if (childTerminals) {
-          for (const tid of childTerminals) terminalSet.add(tid)
+        if (childTerminals && terminalSet.size < MAX_TRACKED_TERMINALS) {
+          for (const tid of childTerminals) {
+            terminalSet.add(tid)
+            if (terminalSet.size >= MAX_TRACKED_TERMINALS) break
+          }
         }
         const childBest = bestByComp[vCid]
         if (childBest) {
@@ -252,6 +258,19 @@ export function reportCrossSurfaceStaleness(graph, { surfaceBindings = [], targe
   }
   const chains = resolveSupersessionChains(graph)
   const nodesById = new Map((graph?.nodes ?? []).filter((n) => n?.id).map((n) => [n.id, n]))
+  const targetChainsCache = new Map()
+  const chainsForTarget = (bindingTarget) => {
+    if (!bindingTarget) return chains
+    if (!targetChainsCache.has(bindingTarget)) {
+      const allowedIds = new Set(
+        (graph?.nodes ?? [])
+          .filter((n) => n?.id && canProjectNode(n, bindingTarget).ok)
+          .map((n) => n.id),
+      )
+      targetChainsCache.set(bindingTarget, resolveSupersessionChains(graph, { eligibleIds: allowedIds }))
+    }
+    return targetChainsCache.get(bindingTarget)
+  }
   const staleBindings = []
   const currentBindings = []
 
@@ -279,10 +298,18 @@ export function reportCrossSurfaceStaleness(graph, { surfaceBindings = [], targe
       })
       continue
     }
-    const resolution = chains.governingById[pinnedNodeId]
+    // Prefer audience-compatible governing successor when bindingTarget is set, and never leak
+    // restricted node IDs in `governingId`, `chain`, or `ambiguousSuccessors`.
+    const targetResolution = bindingTarget ? chainsForTarget(bindingTarget).governingById[pinnedNodeId] : null
+    const resolution = (targetResolution?.isSuperseded ? targetResolution : null) ?? chains.governingById[pinnedNodeId]
     if (resolution?.isSuperseded) {
       const govNode = nodesById.get(resolution.governingId)
       const audienceBlocked = Boolean(bindingTarget && govNode && !canProjectNode(govNode, bindingTarget).ok)
+      const safeAmbiguous = (resolution.ambiguousSuccessors ?? []).filter((id) => {
+        if (!bindingTarget) return true
+        const candidate = nodesById.get(id)
+        return Boolean(candidate && canProjectNode(candidate, bindingTarget).ok)
+      })
       staleBindings.push({
         surfaceId,
         surfaceType: binding?.surfaceType ?? null,
@@ -292,7 +319,7 @@ export function reportCrossSurfaceStaleness(graph, { surfaceBindings = [], targe
         rebindBlockedByAudience: audienceBlocked,
         hops: resolution.hops,
         chain: audienceBlocked ? [] : resolution.chain,
-        ...(resolution.ambiguousSuccessors?.length ? { ambiguousSuccessors: resolution.ambiguousSuccessors } : {}),
+        ...(safeAmbiguous.length > 1 ? { ambiguousSuccessors: safeAmbiguous } : {}),
       })
       continue
     }

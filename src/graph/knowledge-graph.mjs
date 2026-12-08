@@ -235,10 +235,11 @@ function markdownFrontmatterState(raw) {
   return { kind: malformed ? 'malformed' : 'valid', metadata }
 }
 
-function relationMap(value) {
+function relationMap(value, { allowExt = false } = {}) {
   if (!isPlainObject(value)) return {}
   const relations = {}
   for (const [key, items] of Object.entries(value)) {
+    if (allowExt && key === 'ext') continue
     // Preserve the original graph command's shorthand while emitting one
     // canonical shape: a scalar Markdown relation is a one-target list.
     relations[key] = Array.isArray(items) ? asStringArray(items) : typeof items === 'string' ? asStringArray([items]) : items
@@ -730,7 +731,7 @@ export function nodeForFile(repoName, repoRoot, coverage, file, repoAccessConfig
   const type = asString(kg.type, file.ext === '.md' ? 'document' : file.ext.slice(1))
   const id = asString(kg.id, fallbackId(repoName, file.rel, file.ext))
   const tags = asStringArray(metadata.tags)
-  const relations = relationMap(kg.relations)
+  const relations = relationMap(kg.relations, { allowExt: metadata.schema === SOURCE_SIDECAR_V2_SCHEMA })
   const resolvedTags = tags.length ? tags : inferTags(repoName, file.rel, domain, lifecycle)
 
   return {
@@ -4073,6 +4074,7 @@ export function validateKnowledgeGraph(
       errors.push(`${node.repo}/${node.path}: invalid kg.type "${node.kgType}"`)
     }
     for (const [type, targets] of Object.entries(node.relations ?? {})) {
+      if (node.sidecarSchema === SOURCE_SIDECAR_V2_SCHEMA && type === 'ext') continue
       if (!VALID_RELATION_TYPES.has(type)) errors.push(`${node.repo}/${node.path}: invalid kg.relations type "${type}"`)
       if (!Array.isArray(targets)) {
         errors.push(`${node.repo}/${node.path}: kg.relations.${type} must be a list`)

@@ -10,7 +10,7 @@ const KNOWN_FILE_EXTS = new Set(['.md', '.html', '.pdf', '.docx', '.json', '.yam
 const COPIED_PRIVATE_METADATA_PATTERNS = Object.freeze([
   { label: 'copied-private-audience-metadata', pattern: /(?:^|[\s`"'(\[{,])["']?(?:kg\.)?audience["']?\s*[:=]\s*["']?(?:private|sensitive)\b/i },
   { label: 'copied-unclassified-metadata', pattern: /(?:^|[\s`"'(\[{,])["']?classification["']?\s*[:=]\s*["']?unclassified\b/i },
-  { label: 'copied-private-case-token-header', pattern: /(?<![A-Za-z0-9])priv(?:ate)?[-_ ]?case[-_ ]?token(?=[-_ :\s`"'.,;)\]]|$)|\b(?:source[-_ ]?private[-_ ]?case|inherited[-_ ]?private[-_ ]?(?:token|case|header))\b\s*[:=]/i },
+  { label: 'copied-private-case-token-header', pattern: /(?<![A-Za-z0-9])priv(?:ate)?[-_ ]?case[-_ ]?token(?=[-_ :/=\s`"'.,;)\]]|$)|\b(?:source[-_ ]?private[-_ ]?case|inherited[-_ ]?private[-_ ]?(?:token|case|header))\b\s*[:=]/i },
 ])
 
 const PROVENANCE_TRIGGER_RE = /(?<![A-Za-z0-9])(?:copied[-_ ]?from|inherited[-_ ]?(?:from|header|token)|source[-_ ]?private)(?![A-Za-z0-9])/i
@@ -206,24 +206,34 @@ function resolveTargetCandidates(rawHref, fromPath, index) {
 function extractPathAndFilenameTokens(line) {
   const tokens = []
   const parts = String(line ?? '').split(/[\s"'`()[\]<>;,*|{}]+/)
-  for (const raw of parts) {
-    if (!raw || raw.length > 512) continue
-    // Trim trailing sentence punctuation (periods, colons, question/exclamation marks)
-    let segment = raw
-    while (segment.length > 0 && '.:?!'.includes(segment[segment.length - 1])) {
-      segment = segment.slice(0, -1)
+  for (const rawPart of parts) {
+    if (!rawPart || rawPart.length > 512) continue
+    // Split unquoted key=value or key:value prefixes (e.g. href=../private/p08.md)
+    const subParts = [rawPart]
+    const eqIdx = rawPart.indexOf('=')
+    if (eqIdx > 0 && eqIdx < rawPart.length - 1) subParts.push(rawPart.slice(eqIdx + 1))
+    const colonIdx = rawPart.indexOf(':')
+    if (colonIdx > 0 && colonIdx < rawPart.length - 1 && !/^[a-z][a-z0-9+.-]*:\/\//i.test(rawPart)) {
+      subParts.push(rawPart.slice(colonIdx + 1))
     }
-    if (!segment) continue
-    // Skip URLs with schemes for bare-path extraction (IDs in URLs are scanned separately)
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(segment)) continue
+    for (const raw of subParts) {
+      // Trim trailing sentence punctuation (periods, colons, question/exclamation marks)
+      let segment = raw
+      while (segment.length > 0 && '.:?!'.includes(segment[segment.length - 1])) {
+        segment = segment.slice(0, -1)
+      }
+      if (!segment) continue
+      // Skip URLs with schemes for bare-path extraction (IDs in URLs are scanned separately)
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(segment)) continue
 
-    const decoded = safePercentDecode(segment)
-    for (const candidate of decoded !== segment ? [segment, decoded] : [segment]) {
-      const clean = stripFragmentAndQuery(candidate)
-      if (!clean) continue
-      const ext = path.posix.extname(clean).toLowerCase()
-      if (KNOWN_FILE_EXTS.has(ext) || clean.endsWith('/') || clean.includes('/')) {
-        tokens.push(clean)
+      const decoded = safePercentDecode(segment)
+      for (const candidate of decoded !== segment ? [segment, decoded] : [segment]) {
+        const clean = stripFragmentAndQuery(candidate)
+        if (!clean) continue
+        const ext = path.posix.extname(clean).toLowerCase()
+        if (KNOWN_FILE_EXTS.has(ext) || clean.endsWith('/') || clean.includes('/')) {
+          tokens.push(clean)
+        }
       }
     }
   }
@@ -359,75 +369,85 @@ export function evaluateRecipientByteTaint({
     }
   }
 
-  // 2. Recipient-byte inspection on artifacts
-  for (const artifact of artifacts) {
-    if (!artifact || typeof artifact.id !== 'string' || !artifact.id.trim()) continue
-    const node = allIndex.byId.get(artifact.id) ?? null
-    const fromPath = artifact.path ?? node?.path ?? ''
+  // 2. Recipient-byte inspection on artifacts (fail-closed even when id is missing/blank)
+  const normalizedArtifactIds = []
+  for (let artifactIdx = 0; artifactIdx < artifacts.length; artifactIdx += 1) {
+    const artifact = artifacts[artifactIdx]
+    const hasValidId = Boolean(artifact && typeof artifact.id === 'string' && artifact.id.trim())
+    const artifactId = hasValidId ? artifact.id : `__missing_artifact_id_${artifactIdx}__`
+    normalizedArtifactIds.push(artifactId)
 
-    for (const reqTarget of Array.isArray(artifact.requiredDependencies) ? artifact.requiredDependencies : []) {
-      addRequired(artifact.id, reqTarget)
-      addRef(artifact.id, reqTarget)
+    const node = hasValidId ? (allIndex.byId.get(artifactId) ?? null) : null
+    const fromPath = artifact?.path ?? node?.path ?? ''
+
+    for (const reqTarget of Array.isArray(artifact?.requiredDependencies) ? artifact.requiredDependencies : []) {
+      addRequired(artifactId, reqTarget)
+      addRef(artifactId, reqTarget)
     }
 
-    if (blockedNodes.has(artifact.id)) {
-      addFinding(artifact.id, {
-        kind: unclassifiedIds.has(artifact.id) ? 'unclassified-quarantined' : 'policy-blocked-node',
-        reasons: blockedNodes.get(artifact.id).reasons,
+    if (!hasValidId) {
+      unknownArtifactIds.add(artifactId)
+      addFinding(artifactId, {
+        kind: 'missing-artifact-id',
+        reasons: ['missing-or-blank-artifact-id'],
+      })
+    } else if (blockedNodes.has(artifactId)) {
+      addFinding(artifactId, {
+        kind: unclassifiedIds.has(artifactId) ? 'unclassified-quarantined' : 'policy-blocked-node',
+        reasons: blockedNodes.get(artifactId).reasons,
       })
     } else if (!node) {
       // Fail closed for artifacts absent from the graph unless explicit policy-allowed audience is declared
       const explicitVerdict = artifact.audience !== undefined
-        ? canProjectNode({ id: artifact.id, audience: artifact.audience, classification: artifact.classification }, normalizedTarget)
+        ? canProjectNode({ id: artifactId, audience: artifact.audience, classification: artifact.classification }, normalizedTarget)
         : { ok: false, reasons: ['unknown-artifact-not-in-graph'] }
       if (!explicitVerdict.ok) {
-        unknownArtifactIds.add(artifact.id)
-        addFinding(artifact.id, {
+        unknownArtifactIds.add(artifactId)
+        addFinding(artifactId, {
           kind: 'unknown-artifact-not-in-graph',
           reasons: explicitVerdict.reasons,
         })
       }
     }
 
-    const decoded = decodeArtifactBytes(artifact.bytes)
+    const decoded = decodeArtifactBytes(artifact?.bytes)
     if (!decoded.ok) {
-      addFinding(artifact.id, { kind: 'unscannable-recipient-bytes', reason: decoded.reason })
+      addFinding(artifactId, { kind: 'unscannable-recipient-bytes', reason: decoded.reason })
       continue
     }
     const rawText = decoded.text
     const text = normalizeTextForScan(rawText)
 
-    // 2a. Markdown links, reference-style links, wikilinks, embeds via Atelier's canonical scanner
-    const occurrences = scanMarkdownLinks(text)
-    for (const occ of occurrences) {
-      const resolvedAll = resolveTargetCandidates(occ.href, fromPath, allIndex)
-      for (const targetNode of resolvedAll) {
-        addRef(artifact.id, targetNode.id)
+    // Pre-compute per-line required-prerequisite mask & line-start offsets so BOTH
+    // scanMarkdownLinks (wikilinks, embeds, title links, ref links) AND bare-path scans
+    // trigger `addRequired` inside required-prerequisite lines/sections (including loose lists).
+    const lines = text.split('\n')
+    const lineStarts = new Array(lines.length)
+    let offsetCursor = 0
+    for (let i = 0; i < lines.length; i += 1) {
+      lineStarts[i] = offsetCursor
+      offsetCursor += lines[i].length + 1
+    }
+    const offsetToLineIdx = (offset) => {
+      if (typeof offset !== 'number' || offset < 0) return -1
+      let lo = 0
+      let hi = lineStarts.length - 1
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1
+        if (lineStarts[mid] <= offset) lo = mid + 1
+        else hi = mid - 1
       }
-      const resolvedBlocked = resolveTargetCandidates(occ.href, fromPath, blockedIndex)
-      for (const blockedTarget of resolvedBlocked) {
-        addFinding(artifact.id, {
-          kind: occ.embed ? 'wikilink-embed-to-blocked' : occ.syntax === 'wikilink' ? 'wikilink-to-blocked' : 'markdown-link-to-blocked',
-          syntax: occ.syntax,
-          embed: Boolean(occ.embed),
-          targetId: blockedTarget.id,
-          offset: occ.range?.start ?? null,
-        })
-      }
+      return Math.max(0, hi)
     }
 
-    // 2b. Line-by-line scan (O(N)) with multiline required-prerequisite section tracking
-    const lines = text.split('\n')
+    const requiredLineMask = new Array(lines.length).fill(false)
     let inRequiredPrereqSection = false
     let sawPrereqItemInSection = false
-    const matchedCanaryLabelsOnLines = new Set()
-
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i]
       const trimmed = line.trim()
-      const lineNo = i + 1
-
       const isHeading = /^#{1,6}\s+/.test(trimmed)
+      const isListItem = /^(?:[-*+]|\d+[.)])\s+/.test(trimmed)
       const isRequiredHeaderOrLine = REQUIRED_PREREQ_LINE_PATTERN.test(line)
       if (isHeading) {
         inRequiredPrereqSection = isRequiredHeaderOrLine
@@ -436,12 +456,60 @@ export function evaluateRecipientByteTaint({
         inRequiredPrereqSection = true
         sawPrereqItemInSection = false
       } else if (inRequiredPrereqSection && trimmed === '' && sawPrereqItemInSection) {
+        // Keep section active across blank lines if the next non-blank line continues a loose list
+        let nextNonBlank = ''
+        for (let j = i + 1; j < lines.length; j += 1) {
+          if (lines[j].trim()) { nextNonBlank = lines[j].trim(); break }
+        }
+        if (!/^(?:[-*+]|\d+[.)])\s+/.test(nextNonBlank)) {
+          inRequiredPrereqSection = false
+          sawPrereqItemInSection = false
+        }
+      } else if (inRequiredPrereqSection && !isListItem && sawPrereqItemInSection && trimmed.length > 0 && !isRequiredHeaderOrLine) {
         inRequiredPrereqSection = false
         sawPrereqItemInSection = false
       }
-
       const isRequiredContext = isRequiredHeaderOrLine || (inRequiredPrereqSection && !isHeading && trimmed.length > 0)
       if (inRequiredPrereqSection && !isHeading && trimmed.length > 0) sawPrereqItemInSection = true
+      requiredLineMask[i] = isRequiredContext
+    }
+
+    // 2a. Markdown links, reference-style links, wikilinks, embeds via Atelier's canonical scanner
+    const occurrences = scanMarkdownLinks(text)
+    for (const occ of occurrences) {
+      const occLineIdx = offsetToLineIdx(occ.range?.start)
+      const inRequired = occLineIdx >= 0 && requiredLineMask[occLineIdx]
+      const resolvedAll = resolveTargetCandidates(occ.href, fromPath, allIndex)
+      for (const targetNode of resolvedAll) {
+        addRef(artifactId, targetNode.id)
+        if (inRequired) addRequired(artifactId, targetNode.id)
+      }
+      const resolvedBlocked = resolveTargetCandidates(occ.href, fromPath, blockedIndex)
+      for (const blockedTarget of resolvedBlocked) {
+        if (inRequired) addRequired(artifactId, blockedTarget.id)
+        addFinding(artifactId, {
+          kind: inRequired
+            ? 'required-private-prerequisite'
+            : occ.embed
+              ? 'wikilink-embed-to-blocked'
+              : occ.syntax === 'wikilink'
+                ? 'wikilink-to-blocked'
+                : 'markdown-link-to-blocked',
+          syntax: occ.syntax,
+          embed: Boolean(occ.embed),
+          targetId: blockedTarget.id,
+          offset: occ.range?.start ?? null,
+        })
+      }
+    }
+
+    // 2b. Line-by-line scan (O(N))
+    const matchedCanaryLabelsOnLines = new Set()
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]
+      const lineNo = i + 1
+      const isRequiredContext = requiredLineMask[i]
 
       // Resolve bare path and same-folder filename tokens linearly
       const pathTokens = extractPathAndFilenameTokens(line)
@@ -449,16 +517,16 @@ export function evaluateRecipientByteTaint({
       for (const token of pathTokens) {
         const resolvedAll = resolveTargetCandidates(token, fromPath, allIndex)
         for (const targetNode of resolvedAll) {
-          addRef(artifact.id, targetNode.id)
-          if (isRequiredContext) addRequired(artifact.id, targetNode.id)
+          addRef(artifactId, targetNode.id)
+          if (isRequiredContext) addRequired(artifactId, targetNode.id)
         }
         const resolvedBlocked = resolveTargetCandidates(token, fromPath, blockedIndex)
         for (const blockedTarget of resolvedBlocked) {
           if (seenBlockedPathIdsOnLine.has(blockedTarget.id)) continue
           seenBlockedPathIdsOnLine.add(blockedTarget.id)
-          addRef(artifact.id, blockedTarget.id)
-          if (isRequiredContext) addRequired(artifact.id, blockedTarget.id)
-          addFinding(artifact.id, {
+          addRef(artifactId, blockedTarget.id)
+          if (isRequiredContext) addRequired(artifactId, blockedTarget.id)
+          addFinding(artifactId, {
             kind: isRequiredContext ? 'required-private-prerequisite' : 'bare-private-path-in-recipient-bytes',
             targetId: blockedTarget.id,
             targetPath: normalizePosixPath(blockedTarget.path),
@@ -472,9 +540,9 @@ export function evaluateRecipientByteTaint({
       const lineVariants = decodedLine !== line ? [line.toLowerCase(), decodedLine.toLowerCase()] : [line.toLowerCase()]
       for (const { id: blockedId, lower } of blockedIdEntries) {
         if (lineVariants.some((variant) => lineContainsBlockedId(variant, lower))) {
-          addRef(artifact.id, blockedId)
-          if (isRequiredContext) addRequired(artifact.id, blockedId)
-          addFinding(artifact.id, {
+          addRef(artifactId, blockedId)
+          if (isRequiredContext) addRequired(artifactId, blockedId)
+          addFinding(artifactId, {
             kind: isRequiredContext ? 'required-private-prerequisite' : 'private-id-in-recipient-bytes',
             targetId: blockedId,
             line: lineNo,
@@ -484,17 +552,17 @@ export function evaluateRecipientByteTaint({
 
       for (const { label, pattern } of COPIED_PRIVATE_METADATA_PATTERNS) {
         if (pattern.test(line)) {
-          addFinding(artifact.id, { kind: label, line: lineNo })
+          addFinding(artifactId, { kind: label, line: lineNo })
         }
       }
       if (hasCopiedPrivateProvenanceHeader(line)) {
-        addFinding(artifact.id, { kind: 'copied-private-provenance-header', line: lineNo })
+        addFinding(artifactId, { kind: 'copied-private-provenance-header', line: lineNo })
       }
 
       for (const { label, pattern } of compiledCanaries) {
         if (pattern.test(line) || (decodedLine !== line && pattern.test(decodedLine))) {
           matchedCanaryLabelsOnLines.add(label)
-          addFinding(artifact.id, {
+          addFinding(artifactId, {
             kind: 'private-canary-in-recipient-bytes',
             label,
             line: lineNo,
@@ -511,7 +579,7 @@ export function evaluateRecipientByteTaint({
       for (const { label, pattern } of compiledCanaries) {
         if (matchedCanaryLabelsOnLines.has(label)) continue
         if (pattern.test(collapsed) || pattern.test(spaceCollapsed)) {
-          addFinding(artifact.id, {
+          addFinding(artifactId, {
             kind: 'private-canary-in-recipient-bytes',
             label,
             line: null,
@@ -566,7 +634,7 @@ export function evaluateRecipientByteTaint({
   }
 
   const evaluatedIds = artifacts.length > 0
-    ? [...new Set(artifacts.map((a) => a?.id).filter((id) => typeof id === 'string' && id.trim()))].sort(compare)
+    ? [...new Set(normalizedArtifactIds)].sort(compare)
     : nodes.map((n) => n.id).sort(compare)
 
   const decisions = []

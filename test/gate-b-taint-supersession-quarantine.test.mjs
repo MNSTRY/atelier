@@ -130,6 +130,9 @@ test('Gate B Seam 1b (adversarial hardening): fail-closed targets/unknown artifa
       { id: 'sol:e', path: 'workspace/e.md', audience: 'public', classification: 'classified', status: 'active' },
       { id: 'sol:f', path: 'workspace/f.md', audience: 'public', classification: 'classified', status: 'active' },
       { id: 'sol:g', path: 'workspace/g.md', audience: 'public', classification: 'classified', status: 'active' },
+      { id: 'sol:h', path: 'workspace/h.md', audience: 'public', classification: 'classified', status: 'active' },
+      { id: 'sol:i', path: 'workspace/i.md', audience: 'public', classification: 'classified', status: 'active' },
+      { id: 'sol:j', path: 'workspace/j.md', audience: 'public', classification: 'classified', status: 'active' },
     ],
     edges: [],
   }
@@ -154,6 +157,11 @@ test('Gate B Seam 1b (adversarial hardening): fail-closed targets/unknown artifa
       { id: 'sol:e', path: 'workspace/e.md', bytes: '# E\nClean body.', requiredDependencies: ['sol:nonexistent-req'] },
       { id: 'sol:f', path: 'workspace/f.md', bytes: '# F\nURL https://example.org/r/SOL:P01 and ref:sol%3Ap01 and zero-width s\u200Bol:p01.' },
       { id: 'sol:g', path: 'workspace/g.md', bytes: `# G\n${'../'.repeat(5000)} ${'copied from '.repeat(5000)}ok` },
+      { bytes: '# Missing ID\nSee ../private/p08.md' },
+      { id: '   ', bytes: '# Blank ID\nClean prose.' },
+      { id: 'sol:h', path: 'workspace/h.md', bytes: '# H\nREQUIRED SAFETY PREREQUISITE: read [[p08]] first.' },
+      { id: 'sol:i', path: 'workspace/i.md', bytes: '## Required prerequisites\n- [[Safety Contraindications]]\n\n- [[sol:d]]\n' },
+      { id: 'sol:j', path: 'workspace/j.md', bytes: ['# J\nSee href=../private/p08.md and priv_case_', 'token', '=X99'].join('') },
     ],
   })
 
@@ -167,6 +175,11 @@ test('Gate B Seam 1b (adversarial hardening): fail-closed targets/unknown artifa
   assert.equal(byId.get('sol:e').disposition, 'refuse-whole-artifact')
   assert.equal(byId.get('sol:f').disposition, 'block-or-redact')
   assert.equal(byId.get('sol:g').disposition, 'allow')
+  assert.equal(byId.get('__missing_artifact_id_8__').disposition, 'refuse-unknown-artifact')
+  assert.equal(byId.get('__missing_artifact_id_9__').disposition, 'refuse-unknown-artifact')
+  assert.equal(byId.get('sol:h').disposition, 'refuse-whole-artifact')
+  assert.equal(byId.get('sol:i').disposition, 'refuse-whole-artifact')
+  assert.equal(byId.get('sol:j').disposition, 'block-or-redact')
   assert.equal(JSON.stringify(report).includes(canary), false)
 })
 
@@ -394,6 +407,42 @@ test('Gate B Seam 2b: frozen VALID_STATUSES & v1 sidecar refuse superseded while
   }, { surfaceBindings: [{ surfaceId: 'web-1', pinnedNodeId: 's:pub' }], target: 'public' })
   assert.equal(audienceStale.staleBindings[0].rebindBlockedByAudience, true)
   assert.equal(audienceStale.staleBindings[0].governingId, null)
+  assert.equal(audienceStale.staleBindings[0].ambiguousSuccessors, undefined)
+
+  // P2-8: Audience-compatible successor wins over restricted fork; private IDs never leak
+  const mixedFork = reportCrossSurfaceStaleness({
+    nodes: [
+      { id: 's:pub', status: 'active', audience: 'public', classification: 'classified' },
+      { id: 's:priv', status: 'active', audience: 'private', classification: 'classified' },
+      { id: 's:pub2', status: 'active', audience: 'public', classification: 'classified' },
+    ],
+    edges: [
+      { source: 's:priv', target: 's:pub', type: 'supersedes', declared: true },
+      { source: 's:pub2', target: 's:pub', type: 'supersedes', declared: true },
+    ],
+  }, { surfaceBindings: [{ surfaceId: 'web-2', pinnedNodeId: 's:pub' }], target: 'public' })
+  assert.equal(mixedFork.staleBindings[0].governingId, 's:pub2')
+  assert.equal(mixedFork.staleBindings[0].rebindBlockedByAudience, false)
+  assert.equal(JSON.stringify(mixedFork).includes('s:priv'), false)
+
+  // P2-7: v2 sidecar with kg.relations.ext validates cleanly through validateKnowledgeGraph
+  const graphErrorsWithExt = validateKnowledgeGraph([
+    {
+      id: 'demo:guide-ext',
+      repo: 'demo',
+      path: 'guide.pdf',
+      extension: 'pdf',
+      kgType: 'pdf',
+      status: 'superseded',
+      audience: 'team',
+      hasSidecar: true,
+      sidecar: 'guide.pdf.kg.json',
+      sidecarSchema: 'mnstry.source-sidecar@v2',
+      sidecarSchemaErrors: [],
+      relations: { ext: { vendor: 'ok' } },
+    },
+  ], [])
+  assert.deepEqual(graphErrorsWithExt, [])
 
   const graphErrors = validateKnowledgeGraph([
     {
