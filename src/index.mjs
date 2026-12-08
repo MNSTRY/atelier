@@ -127,3 +127,17 @@ export {
   runtimeStatus,
   setRepositoryPaused,
 } from './runtime/supervisor.mjs'
+
+export {
+  evaluateRecipientByteTaint,
+} from './projection/taint-gate.mjs'
+
+export {
+  resolveSupersessionChains,
+  reportCrossSurfaceStaleness,
+} from './knowledge/supersession.mjs'
+
+export {
+  buildPrivateQuarantineInventory,
+  assertZeroUnclassifiedLeak,
+} from './knowledge/quarantine.mjs'

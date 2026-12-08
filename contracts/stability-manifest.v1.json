@@ -201,6 +201,12 @@
     "./contracts/atelier-vault-publication.v1.schema.json": {
       "tier": "experimental"
     },
+    "./contracts/knowledge-source-sidecar.v1.schema.json": {
+      "tier": "beta"
+    },
+    "./contracts/knowledge-source-sidecar.v2.schema.json": {
+      "tier": "beta"
+    },
     "./coordination": {
       "tier": "beta"
     },
@@ -342,6 +348,12 @@
     "./knowledge/constraints": {
       "tier": "experimental"
     },
+    "./knowledge/quarantine": {
+      "tier": "beta"
+    },
+    "./knowledge/supersession": {
+      "tier": "beta"
+    },
     "./knowledge-health": {
       "tier": "beta"
     },
@@ -398,6 +410,9 @@
     },
     "./projection": {
       "tier": "stable"
+    },
+    "./projection/taint-gate": {
+      "tier": "beta"
     },
     "./readiness": {
       "tier": "stable"
