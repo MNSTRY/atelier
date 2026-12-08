@@ -31,6 +31,7 @@ plugins/obsidian/** text eol=lf
 # findings to exact fixture bytes: the same bytes on every host.
 src/knowledge/plan.mjs text eol=lf
 src/knowledge/context.mjs text eol=lf
+src/knowledge/supersession.mjs text eol=lf
 src/graph/graph.mjs text eol=lf
 src/graph/knowledge-graph.mjs text eol=lf
 fixtures/knowledge-health/** text eol=lf
