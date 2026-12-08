@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mnstry.ai/schemas/atelier/knowledge-source-sidecar.v2.schema.json",
+  "$comment": "contract revision 2.0.0 (Gate B: adds superseded lifecycle status and optional kg.origin)",
+  "title": "Atelier Source Sidecar v2",
+  "description": "Committed metadata sidecar v2 for non-Markdown Atelier knowledge graph sources, supporting first-class superseded status and optional source origin.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "asset",
+    "title",
+    "summary",
+    "tags",
+    "kg"
+  ],
+  "properties": {
+    "schema": {
+      "const": "mnstry.source-sidecar@v2"
+    },
+    "contractVersion": {
+      "type": "string",
+      "pattern": "^2\\.[0-9]+\\.[0-9]+$"
+    },
+    "asset": {
+      "description": "Filename of the adjacent non-Markdown asset this sidecar identifies.",
+      "type": "string",
+      "minLength": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "string"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "kg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "domain",
+        "lifecycle",
+        "status",
+        "audience",
+        "relations"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9:._/-]*$"
+        },
+        "type": {
+          "enum": [
+            "html",
+            "pdf",
+            "docx",
+            "artifact",
+            "evidence",
+            "source",
+            "prototype",
+            "research",
+            "report",
+            "manifest"
+          ]
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lifecycle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "active",
+            "draft",
+            "archived",
+            "template",
+            "superseded"
+          ]
+        },
+        "audience": {
+          "enum": [
+            "private",
+            "team",
+            "operator",
+            "staff",
+            "public",
+            "sensitive"
+          ]
+        },
+        "origin": {
+          "enum": [
+            "human-authored",
+            "collected-reference",
+            "machine-summary",
+            "machine-metadata",
+            "human-decision",
+            "unknown"
+          ]
+        },
+        "relations": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "related": {
+              "$ref": "#/$defs/relationTargets"
+            },
+            "supports": {
+              "$ref": "#/$defs/relationTargets"
+            },
+            "supersedes": {
+              "$ref": "#/$defs/relationTargets"
+            },
+            "implements": {
+              "$ref": "#/$defs/relationTargets"
+            },
+            "depends_on": {
+              "$ref": "#/$defs/relationTargets"
+            },
+            "evidences": {
+              "$ref": "#/$defs/relationTargets"
+            },
+            "contradicts": {
+              "$ref": "#/$defs/relationTargets"
+            },
+            "belongs_to": {
+              "$ref": "#/$defs/relationTargets"
+            },
+            "ext": {
+              "type": "object",
+              "description": "Reserved extension container. Producers MAY add namespaced members. Consumers MUST ignore members they do not recognize."
+            }
+          }
+        },
+        "ext": {
+          "type": "object",
+          "description": "Reserved extension container. Producers MAY add namespaced members. Consumers MUST ignore members they do not recognize."
+        }
+      }
+    },
+    "ext": {
+      "type": "object",
+      "description": "Reserved extension container. Producers MAY add namespaced members. Consumers MUST ignore members they do not recognize."
+    }
+  },
+  "$defs": {
+    "relationTargets": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    }
+  }
+}

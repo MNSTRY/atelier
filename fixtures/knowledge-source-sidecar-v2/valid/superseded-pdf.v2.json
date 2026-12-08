@@ -1,0 +1,20 @@
+{
+  "schema": "mnstry.source-sidecar@v2",
+  "contractVersion": "2.0.0",
+  "asset": "protocol-v1.pdf",
+  "title": "Protocol Revision 1 (Superseded)",
+  "summary": "Earlier protocol revision superseded by v2.",
+  "tags": ["protocol"],
+  "kg": {
+    "id": "demo:protocol-v1",
+    "type": "pdf",
+    "domain": "operations",
+    "lifecycle": "superseded",
+    "status": "superseded",
+    "audience": "team",
+    "origin": "human-authored",
+    "relations": {
+      "related": []
+    }
+  }
+}
