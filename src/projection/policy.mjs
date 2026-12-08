@@ -32,6 +32,9 @@ export function canProjectNode(node, target = 'local') {
   const audience = normalizeAudience(node?.audience)
   const reasons = []
   if (!audience) reasons.push('missing-or-invalid-audience')
+  if (node?.classification === 'unclassified' && normalizedTarget !== 'local') {
+    reasons.push('unclassified-quarantined')
+  }
   if (audience && !PROJECTION_TARGETS[normalizedTarget].has(audience)) {
     reasons.push(`audience-${audience}-blocked-for-${normalizedTarget}`)
   }

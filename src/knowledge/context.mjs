@@ -3,6 +3,7 @@ import path from 'node:path'
 import { openRegularFileNoFollow } from '../project/private-state.mjs'
 import { isValidSourceOrigin, resolveNodeOrigin } from '../graph/knowledge-graph.mjs'
 import { contextEligible, digest } from './plan.mjs'
+import { resolveSupersessionChains } from './supersession.mjs'
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 const encode = value => `${JSON.stringify(value)}\n`
@@ -55,7 +56,7 @@ function sourceText(project, node, cache, maxBytes) {
   } finally { fs.closeSync(fd) }
 }
 
-export function createKnowledgeContext({ project, plan, sha256: planSha256, graph, cache, question, mode = 'graph', maxBytes = plan.budget.maxContextBytes, origins = null }) {
+export function createKnowledgeContext({ project, plan, sha256: planSha256, graph, cache, question, mode = 'graph', maxBytes = plan.budget.maxContextBytes, origins = null, includeSuperseded = false }) {
   if (!graph.ok) throw new Error('knowledge context requires a valid current graph')
   if (!/^[a-f0-9]{64}$/.test(planSha256 ?? '')) throw new Error('knowledge context requires the raw plan SHA-256 from readKnowledgePlan')
   if (!['graph', 'lexical'].includes(mode)) throw new Error('unknown retrieval mode')
@@ -76,10 +77,37 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
   const eligible = originFilter ? allEligible.filter(n => originFilter.has(resolveNodeOrigin(n))) : allEligible
   const filteredByOrigin = allEligible.length - eligible.length
   const eligibleById = new Map(eligible.map(n => [n.id, n]))
-  const ranked = eligible.map(node => {
+  const supersession = includeSuperseded ? null : resolveSupersessionChains(graph, { eligibleIds: new Set(eligibleById.keys()) })
+  const rawRanked = eligible.map(node => {
     const haystack = new Set(terms([node.title, node.summary, ...node.tags].join(' ')))
     return { node, score: query.filter(t => haystack.has(t)).length, reasons: ['metadata-lexical-match'] }
-  }).filter(x => x.score > 0).sort((a, b) => b.score - a.score || compare(a.node.id, b.node.id))
+  }).filter(x => x.score > 0)
+  const suppressedBySupersession = []
+  const promotedMap = new Map()
+  for (const entry of rawRanked) {
+    const resolution = supersession?.governingById?.[entry.node.id]
+    if (resolution?.isSuperseded && eligibleById.has(resolution.governingId) && resolution.governingId !== entry.node.id) {
+      suppressedBySupersession.push(entry.node)
+      const govNode = eligibleById.get(resolution.governingId)
+      const existing = promotedMap.get(govNode.id)
+      const boostedScore = Math.max(existing?.score ?? 0, entry.score + 0.01)
+      if (existing) {
+        existing.score = boostedScore
+        if (!existing.reasons.includes('superseding-authority')) existing.reasons.push('superseding-authority')
+      } else {
+        promotedMap.set(govNode.id, { node: govNode, score: boostedScore, reasons: ['superseding-authority'] })
+      }
+      continue
+    }
+    const existing = promotedMap.get(entry.node.id)
+    if (existing) {
+      existing.score = Math.max(existing.score, entry.score)
+      if (!existing.reasons.includes('metadata-lexical-match')) existing.reasons.unshift('metadata-lexical-match')
+    } else {
+      promotedMap.set(entry.node.id, entry)
+    }
+  }
+  const ranked = [...promotedMap.values()].sort((a, b) => b.score - a.score || compare(a.node.id, b.node.id))
   // One hop from a bounded lexical seed set. Direction and predicate stay intact.
   const seeds = new Set(ranked.slice(0, plan.budget.maxDocuments).map(x => x.node.id))
   const candidates = new Map(ranked.map(x => [x.node.id, x]))
@@ -167,7 +195,14 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
     }
     packet.coverage.omissionsUnlisted++
   }
+  for (const suppressed of suppressedBySupersession) {
+    omit(suppressed, 'superseded')
+  }
   for (const { node, reasons } of ordered) {
+    if (supersession?.governingById?.[node.id]?.isSuperseded && eligibleById.has(supersession.governingById[node.id].governingId)) {
+      omit(node, 'superseded')
+      continue
+    }
     if (packet.sources.length >= plan.budget.maxDocuments) { omit(node, 'document-limit'); continue }
     let source
     try { source = sourceText(project, node, cache, Math.min(plan.budget.maxSourceBytes, maxBytes)) }

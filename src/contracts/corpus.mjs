@@ -186,6 +186,12 @@ export const CONTRACT_CORPUS = [
     registry: true,
   },
   {
+    name: 'knowledge-source-sidecar-v2',
+    contractFile: 'contracts/knowledge-source-sidecar.v2.schema.json',
+    fixtureRoot: 'fixtures/knowledge-source-sidecar-v2',
+    registry: true,
+  },
+  {
     name: 'git-promote-event',
     contractFile: 'contracts/git-promote-event.v1.schema.json',
     validFiles: ['fixtures/git-promote/private-to-team.v1.json'],
