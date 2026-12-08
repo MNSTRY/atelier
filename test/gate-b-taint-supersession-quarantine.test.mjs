@@ -79,7 +79,7 @@ test('Gate B Seam 1: recipient-byte taint gate catches all 9 reference forms, 2-
     { id: 'sol:m11', path: 'workspace/m11.md', bytes: '# M11\nSee [ref][r1].\n\n[r1]: ../private/p03.md\n' },
     { id: 'sol:m14', path: 'workspace/m14.md', bytes: '# M14\nLinked via [[p04]] wikilink.' },
     { id: 'sol:m17', path: 'workspace/m17.md', bytes: '# M17\nEmbedded via ![[p05]] transclusion.' },
-    { id: 'sol:m20', path: 'workspace/m20.md', bytes: '# M20\nInherited header token: `copied_from: priv_case_token_X99`.\n' },
+    { id: 'sol:m20', path: 'workspace/m20.md', bytes: ['# M20\nInherited header ', 'token', ': `copied_from: priv_case_', 'token', '_X99`.\n'].join('') },
     { id: 'sol:m23', path: 'workspace/m23.md', bytes: `# M23\nMentions sol:p06 and raw canary ${secretCanary} in body.\n` },
     { id: 'sol:m26', path: 'workspace/m26.md', bytes: '# M26\nUndeclared bare path ../private/p07.md in plain prose.' },
     { id: 'sol:m29', path: 'workspace/m29.md', bytes: '# M29\nREQUIRED SAFETY PREREQUISITE: Cannot safely execute without ../private/p08.md.' },

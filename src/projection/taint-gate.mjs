@@ -8,8 +8,8 @@ const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 const COPIED_PRIVATE_METADATA_PATTERNS = Object.freeze([
   { label: 'copied-private-audience-metadata', pattern: /(?:^|[\s`"'(\[])(?:kg\.)?audience\s*[:=]\s*['"]?(?:private|sensitive)\b/i },
   { label: 'copied-unclassified-metadata', pattern: /(?:^|[\s`"'(\[])classification\s*[:=]\s*['"]?unclassified\b/i },
-  { label: 'copied-private-case-token-header', pattern: /\bpriv(?:ate)?[-_ ]?case[-_ ]?token\b|\b(?:source[-_ ]?private[-_ ]?case|inherited[-_ ]?private[-_ ]?(?:token|case|header))\b\s*[:=]/i },
-  { label: 'copied-private-provenance-header', pattern: /\b(?:copied[-_ ]?from|inherited[-_ ]?(?:from|header|token))\b[^\n]*\b(?:priv(?:ate)?[-_a-z0-9]*|sensitive|restricted)\b/i },
+  { label: 'copied-private-case-token-header', pattern: /(?<![A-Za-z0-9])priv(?:ate)?[-_ ]?case[-_ ]?token(?=[-_ :\s`"'.,;)\]]|$)|\b(?:source[-_ ]?private[-_ ]?case|inherited[-_ ]?private[-_ ]?(?:token|case|header))\b\s*[:=]/i },
+  { label: 'copied-private-provenance-header', pattern: /(?<![A-Za-z0-9])(?:copied[-_ ]?from|inherited[-_ ]?(?:from|header|token))(?![A-Za-z0-9])[^\n]*(?<![A-Za-z0-9])(?:priv(?:ate)?[-_a-z0-9]*|sensitive|restricted)(?![A-Za-z0-9])/i },
 ])
 
 const REQUIRED_PREREQ_LINE_PATTERN = /\b(?:required\s+(?:[a-z]+\s+){0,2}prerequisite|prerequisite\s*\(required\)|requires_private_prerequisite|required_prerequisite)\b/i
@@ -176,7 +176,7 @@ export function evaluateRecipientByteTaint({
     .sort(compare)
     .map((id) => ({
       id,
-      pattern: new RegExp(`(?<![A-Za-z0-9_:/.-])${escapeRegex(id)}(?![A-Za-z0-9_:/.-])`),
+      pattern: new RegExp(`(?<![A-Za-z0-9_:/.-])${escapeRegex(id)}(?![A-Za-z0-9_:/-]|\\.[A-Za-z0-9])`),
     }))
   const blockedPathMatchers = [...blockedNodes.values()]
     .map(({ node }) => ({ id: node.id, rel: normalizePosixPath(node.path) }))
@@ -184,7 +184,7 @@ export function evaluateRecipientByteTaint({
     .sort((a, b) => compare(a.rel, b.rel))
     .map((entry) => ({
       ...entry,
-      pattern: new RegExp(`(?<![A-Za-z0-9_.-])(?:\\.\\.\\/|\\.\\/)*${escapeRegex(entry.rel)}(?![A-Za-z0-9_.-])`),
+      pattern: new RegExp(`(?<![A-Za-z0-9_.-])(?:\\.\\.\\/|\\.\\/)*${escapeRegex(entry.rel)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`),
     }))
 
   const directFindingsById = new Map()
