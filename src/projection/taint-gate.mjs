@@ -4,7 +4,7 @@ import { PROJECTION_TARGETS, canProjectNode } from './policy.mjs'
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
-const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g
+const ZERO_WIDTH_RE = /[\u00AD\u200B-\u200D\u2060\uFEFF]/g
 const KNOWN_FILE_EXTS = new Set(['.md', '.html', '.pdf', '.docx', '.json', '.yaml', '.yml'])
 
 const COPIED_PRIVATE_METADATA_PATTERNS = Object.freeze([
@@ -16,7 +16,7 @@ const COPIED_PRIVATE_METADATA_PATTERNS = Object.freeze([
 const PROVENANCE_TRIGGER_RE = /(?<![A-Za-z0-9])(?:copied[-_ ]?from|inherited[-_ ]?(?:from|header|token)|source[-_ ]?private)(?![A-Za-z0-9])/i
 const PRIVATE_MARKER_WORD_RE = /(?<![A-Za-z0-9])(?:priv(?:ate)?(?:[-_][a-z0-9]+)*|sensitive|restricted)(?![A-Za-z0-9])/i
 
-const REQUIRED_PREREQ_LINE_PATTERN = /\b(?:required\s+(?:[a-z]+\s+){0,2}prerequisites?|prerequisites?\s*\(required\)|requires_private_prerequisite|required_prerequisite)\b/i
+const REQUIRED_PREREQ_LINE_PATTERN = /\b(?:required\s+(?:[a-z]+\s+){0,2}prerequisites?\b|prerequisites?\s*\(required\)|requires_private_prerequisite\b|required_prerequisite\b)/i
 
 function normalizeTextForScan(text) {
   return String(text ?? '').replace(ZERO_WIDTH_RE, '')
@@ -207,7 +207,7 @@ function extractPathAndFilenameTokens(line) {
   const tokens = []
   const parts = String(line ?? '').split(/[\s"'`()[\]<>;,*|{}]+/)
   for (const rawPart of parts) {
-    if (!rawPart || rawPart.length > 512) continue
+    if (!rawPart || rawPart.length > 4096) continue
     // Split unquoted key=value or key:value prefixes (e.g. href=../private/p08.md)
     const subParts = [rawPart]
     const eqIdx = rawPart.indexOf('=')
@@ -441,36 +441,43 @@ export function evaluateRecipientByteTaint({
     }
 
     const requiredLineMask = new Array(lines.length).fill(false)
-    let inRequiredPrereqSection = false
+    let requiredSectionKind = null // 'heading' | 'label' | null
     let sawPrereqItemInSection = false
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i]
       const trimmed = line.trim()
       const isHeading = /^#{1,6}\s+/.test(trimmed)
       const isListItem = /^(?:[-*+]|\d+[.)])\s+/.test(trimmed)
+      const isIndentedContinuation = /^(?:\s{2,}|\t)\S/.test(line)
       const isRequiredHeaderOrLine = REQUIRED_PREREQ_LINE_PATTERN.test(line)
+      const trimmedUnwrapped = trimmed.replace(/^[*_]+|[*_]+$/g, '').trim()
+
       if (isHeading) {
-        inRequiredPrereqSection = isRequiredHeaderOrLine
+        requiredSectionKind = isRequiredHeaderOrLine ? 'heading' : null
         sawPrereqItemInSection = false
-      } else if (isRequiredHeaderOrLine && trimmed.endsWith(':')) {
-        inRequiredPrereqSection = true
+      } else if (isRequiredHeaderOrLine && trimmedUnwrapped.endsWith(':')) {
+        requiredSectionKind = 'label'
         sawPrereqItemInSection = false
-      } else if (inRequiredPrereqSection && trimmed === '' && sawPrereqItemInSection) {
-        // Keep section active across blank lines if the next non-blank line continues a loose list
-        let nextNonBlank = ''
+      } else if (requiredSectionKind === 'label' && trimmed === '' && sawPrereqItemInSection) {
+        // Keep label section open across blank lines if next non-blank line continues a list or indented block
+        let nextNonBlankRaw = ''
         for (let j = i + 1; j < lines.length; j += 1) {
-          if (lines[j].trim()) { nextNonBlank = lines[j].trim(); break }
+          if (lines[j].trim()) { nextNonBlankRaw = lines[j]; break }
         }
-        if (!/^(?:[-*+]|\d+[.)])\s+/.test(nextNonBlank)) {
-          inRequiredPrereqSection = false
+        const nextTrim = nextNonBlankRaw.trim()
+        const continuesBlock = /^(?:[-*+]|\d+[.)])\s+/.test(nextTrim) || /^(?:\s{2,}|\t)\S/.test(nextNonBlankRaw)
+        if (!continuesBlock) {
+          requiredSectionKind = null
           sawPrereqItemInSection = false
         }
-      } else if (inRequiredPrereqSection && !isListItem && sawPrereqItemInSection && trimmed.length > 0 && !isRequiredHeaderOrLine) {
-        inRequiredPrereqSection = false
+      } else if (requiredSectionKind === 'label' && !isListItem && !isIndentedContinuation && sawPrereqItemInSection && trimmed.length > 0 && !isRequiredHeaderOrLine) {
+        requiredSectionKind = null
         sawPrereqItemInSection = false
       }
-      const isRequiredContext = isRequiredHeaderOrLine || (inRequiredPrereqSection && !isHeading && trimmed.length > 0)
-      if (inRequiredPrereqSection && !isHeading && trimmed.length > 0) sawPrereqItemInSection = true
+      // Heading sections (`## Required prerequisites`) stay open until the next heading,
+      // covering intro paragraphs, second paragraphs, loose lists, and indented continuations.
+      const isRequiredContext = isRequiredHeaderOrLine || (requiredSectionKind !== null && !isHeading && trimmed.length > 0)
+      if (requiredSectionKind !== null && !isHeading && trimmed.length > 0) sawPrereqItemInSection = true
       requiredLineMask[i] = isRequiredContext
     }
 

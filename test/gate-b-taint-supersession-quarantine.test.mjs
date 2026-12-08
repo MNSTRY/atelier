@@ -133,6 +133,7 @@ test('Gate B Seam 1b (adversarial hardening): fail-closed targets/unknown artifa
       { id: 'sol:h', path: 'workspace/h.md', audience: 'public', classification: 'classified', status: 'active' },
       { id: 'sol:i', path: 'workspace/i.md', audience: 'public', classification: 'classified', status: 'active' },
       { id: 'sol:j', path: 'workspace/j.md', audience: 'public', classification: 'classified', status: 'active' },
+      { id: 'sol:k', path: 'workspace/k.md', audience: 'public', classification: 'classified', status: 'active' },
     ],
     edges: [],
   }
@@ -160,8 +161,9 @@ test('Gate B Seam 1b (adversarial hardening): fail-closed targets/unknown artifa
       { bytes: '# Missing ID\nSee ../private/p08.md' },
       { id: '   ', bytes: '# Blank ID\nClean prose.' },
       { id: 'sol:h', path: 'workspace/h.md', bytes: '# H\nREQUIRED SAFETY PREREQUISITE: read [[p08]] first.' },
-      { id: 'sol:i', path: 'workspace/i.md', bytes: '## Required prerequisites\n- [[Safety Contraindications]]\n\n- [[sol:d]]\n' },
+      { id: 'sol:i', path: 'workspace/i.md', bytes: '## Required prerequisites\nIntro paragraph.\n\nSecond paragraph referencing [[Safety Contraindications]].\n\n- First item\n\n  Indented continuation [[p08]]\n' },
       { id: 'sol:j', path: 'workspace/j.md', bytes: ['# J\nSee href=../private/p08.md and priv_case_', 'token', '=X99'].join('') },
+      { id: 'sol:k', path: 'workspace/k.md', bytes: '**Required prerequisites:**\n- [[p08]]\n' },
     ],
   })
 
@@ -180,6 +182,7 @@ test('Gate B Seam 1b (adversarial hardening): fail-closed targets/unknown artifa
   assert.equal(byId.get('sol:h').disposition, 'refuse-whole-artifact')
   assert.equal(byId.get('sol:i').disposition, 'refuse-whole-artifact')
   assert.equal(byId.get('sol:j').disposition, 'block-or-redact')
+  assert.equal(byId.get('sol:k').disposition, 'refuse-whole-artifact')
   assert.equal(JSON.stringify(report).includes(canary), false)
 })
 
@@ -424,6 +427,22 @@ test('Gate B Seam 2b: frozen VALID_STATUSES & v1 sidecar refuse superseded while
   assert.equal(mixedFork.staleBindings[0].governingId, 's:pub2')
   assert.equal(mixedFork.staleBindings[0].rebindBlockedByAudience, false)
   assert.equal(JSON.stringify(mixedFork).includes('s:priv'), false)
+
+  // P2-8: Intermediate restricted node in public->priv->pub2 chain is never leaked in public chain
+  const intermediatePriv = reportCrossSurfaceStaleness({
+    nodes: [
+      { id: 's:pub', status: 'active', audience: 'public', classification: 'classified' },
+      { id: 's:priv', status: 'superseded', audience: 'private', classification: 'classified' },
+      { id: 's:pub2', status: 'active', audience: 'public', classification: 'classified' },
+    ],
+    edges: [
+      { source: 's:priv', target: 's:pub', type: 'supersedes', declared: true },
+      { source: 's:pub2', target: 's:priv', type: 'supersedes', declared: true },
+    ],
+  }, { surfaceBindings: [{ surfaceId: 'web-3', pinnedNodeId: 's:pub' }], target: 'public' })
+  assert.equal(intermediatePriv.staleBindings[0].governingId, 's:pub2')
+  assert.deepEqual(intermediatePriv.staleBindings[0].chain, ['s:pub', 's:pub2'])
+  assert.equal(JSON.stringify(intermediatePriv).includes('s:priv'), false)
 
   // P2-7: v2 sidecar with kg.relations.ext validates cleanly through validateKnowledgeGraph
   const graphErrorsWithExt = validateKnowledgeGraph([

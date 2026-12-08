@@ -310,6 +310,13 @@ export function reportCrossSurfaceStaleness(graph, { surfaceBindings = [], targe
         const candidate = nodesById.get(id)
         return Boolean(candidate && canProjectNode(candidate, bindingTarget).ok)
       })
+      const safeChain = audienceBlocked
+        ? []
+        : resolution.chain.filter((id) => {
+            if (!bindingTarget) return true
+            const candidate = nodesById.get(id)
+            return Boolean(candidate && canProjectNode(candidate, bindingTarget).ok)
+          })
       staleBindings.push({
         surfaceId,
         surfaceType: binding?.surfaceType ?? null,
@@ -318,7 +325,7 @@ export function reportCrossSurfaceStaleness(graph, { surfaceBindings = [], targe
         governingId: audienceBlocked ? null : resolution.governingId,
         rebindBlockedByAudience: audienceBlocked,
         hops: resolution.hops,
-        chain: audienceBlocked ? [] : resolution.chain,
+        chain: safeChain,
         ...(safeAmbiguous.length > 1 ? { ambiguousSuccessors: safeAmbiguous } : {}),
       })
       continue
