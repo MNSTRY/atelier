@@ -1,0 +1,16 @@
+{
+  "schema": "mnstry.source-sidecar@v2",
+  "asset": "protocol-v1.pdf",
+  "title": "Protocol Revision 1",
+  "summary": "Invalid unknown status.",
+  "tags": ["protocol"],
+  "kg": {
+    "id": "demo:protocol-v1",
+    "type": "pdf",
+    "domain": "operations",
+    "lifecycle": "active",
+    "status": "deprecated-unknown",
+    "audience": "team",
+    "relations": {}
+  }
+}

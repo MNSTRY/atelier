@@ -3,6 +3,7 @@ import path from 'node:path'
 import { openRegularFileNoFollow } from '../project/private-state.mjs'
 import { isValidSourceOrigin, resolveNodeOrigin } from '../graph/knowledge-graph.mjs'
 import { contextEligible, digest } from './plan.mjs'
+import { resolveSupersessionChains } from './supersession.mjs'
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 const encode = value => `${JSON.stringify(value)}\n`
@@ -55,7 +56,7 @@ function sourceText(project, node, cache, maxBytes) {
   } finally { fs.closeSync(fd) }
 }
 
-export function createKnowledgeContext({ project, plan, sha256: planSha256, graph, cache, question, mode = 'graph', maxBytes = plan.budget.maxContextBytes, origins = null }) {
+export function createKnowledgeContext({ project, plan, sha256: planSha256, graph, cache, question, mode = 'graph', maxBytes = plan.budget.maxContextBytes, origins = null, includeSuperseded = false }) {
   if (!graph.ok) throw new Error('knowledge context requires a valid current graph')
   if (!/^[a-f0-9]{64}$/.test(planSha256 ?? '')) throw new Error('knowledge context requires the raw plan SHA-256 from readKnowledgePlan')
   if (!['graph', 'lexical'].includes(mode)) throw new Error('unknown retrieval mode')
@@ -76,10 +77,41 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
   const eligible = originFilter ? allEligible.filter(n => originFilter.has(resolveNodeOrigin(n))) : allEligible
   const filteredByOrigin = allEligible.length - eligible.length
   const eligibleById = new Map(eligible.map(n => [n.id, n]))
-  const ranked = eligible.map(node => {
+  const supersession = includeSuperseded ? null : resolveSupersessionChains(graph, { eligibleIds: new Set(eligibleById.keys()) })
+  const rawRanked = eligible.map(node => {
     const haystack = new Set(terms([node.title, node.summary, ...node.tags].join(' ')))
     return { node, score: query.filter(t => haystack.has(t)).length, reasons: ['metadata-lexical-match'] }
-  }).filter(x => x.score > 0).sort((a, b) => b.score - a.score || compare(a.node.id, b.node.id))
+  }).filter(x => x.score > 0)
+  const suppressedBySupersession = []
+  const suppressedIds = new Set()
+  const promotedMap = new Map()
+  for (const entry of rawRanked) {
+    const resolution = supersession?.governingById?.[entry.node.id]
+    if (resolution?.isSuperseded && eligibleById.has(resolution.governingId) && resolution.governingId !== entry.node.id) {
+      if (!suppressedIds.has(entry.node.id)) {
+        suppressedIds.add(entry.node.id)
+        suppressedBySupersession.push(entry.node)
+      }
+      const govNode = eligibleById.get(resolution.governingId)
+      const existing = promotedMap.get(govNode.id)
+      const boostedScore = Math.max(existing?.score ?? 0, entry.score + 0.01)
+      if (existing) {
+        existing.score = boostedScore
+        if (!existing.reasons.includes('superseding-authority')) existing.reasons.push('superseding-authority')
+      } else {
+        promotedMap.set(govNode.id, { node: govNode, score: boostedScore, reasons: ['superseding-authority'] })
+      }
+      continue
+    }
+    const existing = promotedMap.get(entry.node.id)
+    if (existing) {
+      existing.score = Math.max(existing.score, entry.score)
+      if (!existing.reasons.includes('metadata-lexical-match')) existing.reasons.unshift('metadata-lexical-match')
+    } else {
+      promotedMap.set(entry.node.id, entry)
+    }
+  }
+  const ranked = [...promotedMap.values()].sort((a, b) => b.score - a.score || compare(a.node.id, b.node.id))
   // One hop from a bounded lexical seed set. Direction and predicate stay intact.
   const seeds = new Set(ranked.slice(0, plan.budget.maxDocuments).map(x => x.node.id))
   const candidates = new Map(ranked.map(x => [x.node.id, x]))
@@ -89,7 +121,8 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
     for (const edge of graph.edges) {
       if (!edge.declared || !eligibleById.has(edge.source) || !eligibleById.has(edge.target)) continue
       for (const [seed, neighbor] of [[edge.source, edge.target], [edge.target, edge.source]]) {
-        if (!seeds.has(seed)) continue
+        if (!seeds.has(seed) || suppressedIds.has(neighbor)) continue
+        if (supersession?.governingById?.[neighbor]?.isSuperseded && eligibleById.has(supersession.governingById[neighbor].governingId)) continue
         neighbors.get(seed).add(neighbor)
         const existing = candidates.get(neighbor)
         if (existing) existing.reasons.push('declared-neighbor')
@@ -167,7 +200,20 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
     }
     packet.coverage.omissionsUnlisted++
   }
+  const omittedSupersededIds = new Set()
+  for (const suppressed of suppressedBySupersession) {
+    if (omittedSupersededIds.has(suppressed.id)) continue
+    omittedSupersededIds.add(suppressed.id)
+    omit(suppressed, 'superseded')
+  }
   for (const { node, reasons } of ordered) {
+    if (supersession?.governingById?.[node.id]?.isSuperseded && eligibleById.has(supersession.governingById[node.id].governingId)) {
+      if (!omittedSupersededIds.has(node.id)) {
+        omittedSupersededIds.add(node.id)
+        omit(node, 'superseded')
+      }
+      continue
+    }
     if (packet.sources.length >= plan.budget.maxDocuments) { omit(node, 'document-limit'); continue }
     let source
     try { source = sourceText(project, node, cache, Math.min(plan.budget.maxSourceBytes, maxBytes)) }
@@ -191,14 +237,38 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
   }
   if (normalizedOrigins) {
     const selectedIds = new Set(packet.sources.map(s => s.id))
-    const allFilteredSupersessions = graph.edges
-      .filter(e => e.declared && e.type === 'supersedes' && selectedIds.has(e.target) && allEligibleById.has(e.source) && !eligibleById.has(e.source))
-      .map(e => ({
-        supersededId: e.target,
-        supersedingId: e.source,
-        supersedingOrigin: resolveNodeOrigin(allEligibleById.get(e.source)),
-      }))
-      .sort((a, b) => compare(a.supersededId, b.supersededId) || compare(a.supersedingId, b.supersedingId))
+    const directMap = new Map()
+    for (const e of graph.edges) {
+      if (!e.declared || e.type !== 'supersedes') continue
+      if (!directMap.has(e.target)) directMap.set(e.target, [])
+      directMap.get(e.target).push(e.source)
+    }
+    const seenPairs = new Set()
+    const allFilteredSupersessions = []
+    for (const selectedId of selectedIds) {
+      const visited = new Set([selectedId])
+      const queue = [selectedId]
+      while (queue.length > 0) {
+        const cur = queue.shift()
+        for (const supId of directMap.get(cur) ?? []) {
+          if (visited.has(supId)) continue
+          visited.add(supId)
+          if (allEligibleById.has(supId) && !eligibleById.has(supId)) {
+            const key = `${selectedId}\u0000${supId}`
+            if (!seenPairs.has(key)) {
+              seenPairs.add(key)
+              allFilteredSupersessions.push({
+                supersededId: selectedId,
+                supersedingId: supId,
+                supersedingOrigin: resolveNodeOrigin(allEligibleById.get(supId)),
+              })
+            }
+          }
+          queue.push(supId)
+        }
+      }
+    }
+    allFilteredSupersessions.sort((a, b) => compare(a.supersededId, b.supersededId) || compare(a.supersedingId, b.supersedingId))
     packet.coverage.staleSupersededWarning = allFilteredSupersessions.length > 0
     for (const entry of allFilteredSupersessions) {
       if (packet.filteredSupersessions.length < 20) {
@@ -218,11 +288,11 @@ export function createKnowledgeContext({ project, plan, sha256: planSha256, grap
   return packet
 }
 
-export function evaluateKnowledgeQuestions({ project, plan, sha256, graph, cache }) {
+export function evaluateKnowledgeQuestions({ project, plan, sha256, graph, cache, includeSuperseded = false }) {
   const cases = plan.questions.map(q => {
     // Expected ids never enter retrieval. Both modes receive the same question and budget.
     const runs = Object.fromEntries(['lexical', 'graph'].map(mode => {
-      const packet = createKnowledgeContext({ project, plan, sha256, graph, cache, question: q.question, mode })
+      const packet = createKnowledgeContext({ project, plan, sha256, graph, cache, question: q.question, mode, includeSuperseded })
       const found = new Set(packet.sources.map(s => s.id))
       const missing = q.expectedEvidence.filter(e => !found.has(e.id)).map(e => e.id)
       const stale = q.expectedEvidence.filter(e => {

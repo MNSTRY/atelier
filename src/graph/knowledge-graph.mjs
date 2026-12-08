@@ -9,6 +9,7 @@ import { matchesPathPattern, normalizeRelPath } from '../project/path-match.mjs'
 export const KNOWLEDGE_GRAPH_SCHEMA = 'mnstry.knowledge-graph@v1'
 export const REPO_ACCESS_SCHEMA = 'mnstry.repo-access@v1'
 export const SOURCE_SIDECAR_SCHEMA = 'mnstry.source-sidecar@v1'
+const SOURCE_SIDECAR_V2_SCHEMA = 'mnstry.source-sidecar@v2'
 
 export const DOC_EXTENSIONS = new Set(['.md', '.html', '.pdf', '.docx'])
 export const VALID_RELATION_TYPES = new Set(['related', 'supports', 'supersedes', 'implements', 'depends_on', 'evidences', 'contradicts', 'belongs_to'])
@@ -19,6 +20,7 @@ export function isValidSourceOrigin(value) {
   return typeof value === 'string' && VALID_SOURCE_ORIGINS_SET.has(value)
 }
 export const VALID_STATUSES = new Set(['active', 'draft', 'archived', 'template'])
+const EXTENDED_VALID_STATUSES = new Set([...VALID_STATUSES, 'superseded'])
 export const VALID_KG_TYPES = new Set(['document', 'artifact', 'evidence', 'source', 'index', 'contract', 'guide', 'runbook', 'policy', 'report', 'prototype', 'research', 'decision', 'map', 'manifest', 'html', 'pdf', 'docx'])
 export const VALID_SIDECAR_KG_TYPES = new Set(['html', 'pdf', 'docx', 'artifact', 'evidence', 'source', 'prototype', 'research', 'report', 'manifest'])
 
@@ -233,10 +235,11 @@ function markdownFrontmatterState(raw) {
   return { kind: malformed ? 'malformed' : 'valid', metadata }
 }
 
-function relationMap(value) {
+function relationMap(value, { allowExt = false } = {}) {
   if (!isPlainObject(value)) return {}
   const relations = {}
   for (const [key, items] of Object.entries(value)) {
+    if (allowExt && key === 'ext') continue
     // Preserve the original graph command's shorthand while emitting one
     // canonical shape: a scalar Markdown relation is a one-target list.
     relations[key] = Array.isArray(items) ? asStringArray(items) : typeof items === 'string' ? asStringArray([items]) : items
@@ -497,15 +500,27 @@ export function validateSourceSidecar(metadata, assetFilename) {
   const errors = []
   if (!isPlainObject(metadata)) return ['sidecar must be a JSON object']
 
-  const allowedRoot = new Set(['schema', 'asset', 'title', 'summary', 'tags', 'kg'])
+  const isV2 = metadata.schema === SOURCE_SIDECAR_V2_SCHEMA
+  const requiredRoot = new Set(['schema', 'asset', 'title', 'summary', 'tags', 'kg'])
+  const allowedRoot = new Set([...requiredRoot, ...(isV2 ? ['contractVersion', 'ext'] : [])])
   for (const key of Object.keys(metadata)) {
     if (!allowedRoot.has(key)) errors.push(`sidecar has unknown property "${key}"`)
   }
-  for (const key of allowedRoot) {
+  for (const key of requiredRoot) {
     if (!Object.hasOwn(metadata, key)) errors.push(`sidecar must declare ${key}`)
   }
 
-  if (metadata.schema !== SOURCE_SIDECAR_SCHEMA) errors.push(`sidecar must declare schema "${SOURCE_SIDECAR_SCHEMA}"`)
+  if (metadata.schema !== SOURCE_SIDECAR_SCHEMA && metadata.schema !== SOURCE_SIDECAR_V2_SCHEMA) {
+    errors.push(`sidecar must declare schema "${SOURCE_SIDECAR_SCHEMA}" or "${SOURCE_SIDECAR_V2_SCHEMA}"`)
+  }
+  if (isV2 && Object.hasOwn(metadata, 'contractVersion')) {
+    if (typeof metadata.contractVersion !== 'string' || !/^2\.[0-9]+\.[0-9]+$/.test(metadata.contractVersion)) {
+      errors.push('sidecar contractVersion must match 2.x.y')
+    }
+  }
+  if (isV2 && Object.hasOwn(metadata, 'ext') && !isPlainObject(metadata.ext)) {
+    errors.push('sidecar ext must be an object')
+  }
   if (metadata.asset !== assetFilename) errors.push(`sidecar asset "${metadata.asset ?? ''}" must match source filename "${assetFilename}"`)
   if (typeof metadata.title !== 'string' || !metadata.title.trim()) errors.push('sidecar title must be a non-empty string')
   if (typeof metadata.summary !== 'string') errors.push('sidecar summary must be a string')
@@ -516,11 +531,12 @@ export function validateSourceSidecar(metadata, assetFilename) {
     return errors
   }
 
-  const allowedKg = new Set(['id', 'type', 'domain', 'lifecycle', 'status', 'audience', 'relations'])
+  const requiredKg = new Set(['id', 'type', 'domain', 'lifecycle', 'status', 'audience', 'relations'])
+  const allowedKg = new Set([...requiredKg, ...(isV2 ? ['origin', 'ext'] : [])])
   for (const key of Object.keys(metadata.kg)) {
     if (!allowedKg.has(key)) errors.push(`sidecar kg has unknown property "${key}"`)
   }
-  for (const key of allowedKg) {
+  for (const key of requiredKg) {
     if (!Object.hasOwn(metadata.kg, key)) errors.push(`sidecar must declare kg.${key}`)
   }
 
@@ -530,12 +546,23 @@ export function validateSourceSidecar(metadata, assetFilename) {
   if (!VALID_SIDECAR_KG_TYPES.has(metadata.kg.type)) errors.push(`sidecar kg.type "${metadata.kg.type ?? ''}" is invalid`)
   if (typeof metadata.kg.domain !== 'string' || !metadata.kg.domain.trim()) errors.push('sidecar kg.domain must be a non-empty string')
   if (typeof metadata.kg.lifecycle !== 'string' || !metadata.kg.lifecycle.trim()) errors.push('sidecar kg.lifecycle must be a non-empty string')
-  if (!VALID_STATUSES.has(metadata.kg.status)) errors.push(`sidecar kg.status "${metadata.kg.status ?? ''}" is invalid`)
+  const allowedStatuses = isV2 ? EXTENDED_VALID_STATUSES : VALID_STATUSES
+  if (!allowedStatuses.has(metadata.kg.status)) errors.push(`sidecar kg.status "${metadata.kg.status ?? ''}" is invalid`)
+  if (isV2 && Object.hasOwn(metadata.kg, 'origin') && !VALID_SOURCE_ORIGINS_SET.has(metadata.kg.origin)) {
+    errors.push(`sidecar kg.origin "${metadata.kg.origin ?? ''}" is invalid`)
+  }
+  if (isV2 && Object.hasOwn(metadata.kg, 'ext') && !isPlainObject(metadata.kg.ext)) {
+    errors.push('sidecar kg.ext must be an object')
+  }
   if (!VALID_AUDIENCES.has(metadata.kg.audience)) errors.push(`sidecar kg.audience "${metadata.kg.audience ?? ''}" is invalid`)
   if (!isPlainObject(metadata.kg.relations)) {
     errors.push('sidecar kg.relations must be an object')
   } else {
     for (const [type, targets] of Object.entries(metadata.kg.relations)) {
+      if (isV2 && type === 'ext') {
+        if (!isPlainObject(targets)) errors.push('sidecar kg.relations.ext must be an object')
+        continue
+      }
       if (!VALID_RELATION_TYPES.has(type)) errors.push(`sidecar kg.relations type "${type}" is invalid`)
       errors.push(...uniqueStringArrayErrors(targets, `sidecar kg.relations.${type}`))
     }
@@ -704,7 +731,7 @@ export function nodeForFile(repoName, repoRoot, coverage, file, repoAccessConfig
   const type = asString(kg.type, file.ext === '.md' ? 'document' : file.ext.slice(1))
   const id = asString(kg.id, fallbackId(repoName, file.rel, file.ext))
   const tags = asStringArray(metadata.tags)
-  const relations = relationMap(kg.relations)
+  const relations = relationMap(kg.relations, { allowExt: metadata.schema === SOURCE_SIDECAR_V2_SCHEMA })
   const resolvedTags = tags.length ? tags : inferTags(repoName, file.rel, domain, lifecycle)
 
   return {
@@ -3990,7 +4017,7 @@ export function activeOrphanSidecars(repoName, repoRoot, files, isIgnored = gitI
     if (fs.existsSync(path.join(repoRoot, sourceRel))) continue
     const metadata = readJsonFile(sidecar.abs, {})
     const status = asString(metadata?.kg?.status, 'active')
-    if (status === 'archived' || status === 'template') continue
+    if (status === 'archived' || status === 'template' || status === 'superseded') continue
     orphans.push({ repo: repoName, path: sidecar.rel, source: sourceRel, status })
   }
   return orphans
@@ -4039,11 +4066,15 @@ export function validateKnowledgeGraph(
     if (node.origin !== undefined && !VALID_SOURCE_ORIGINS_SET.has(node.origin)) {
       errors.push(`${node.repo}/${node.path}: invalid kg.origin "${node.origin}"`)
     }
-    if (!VALID_STATUSES.has(node.status)) errors.push(`${node.repo}/${node.path}: invalid kg.status "${node.status}"`)
+    const nodeAllowedStatuses = node.extension === 'md' || node.sidecarSchema === SOURCE_SIDECAR_V2_SCHEMA
+      ? EXTENDED_VALID_STATUSES
+      : VALID_STATUSES
+    if (!nodeAllowedStatuses.has(node.status)) errors.push(`${node.repo}/${node.path}: invalid kg.status "${node.status}"`)
     if (!VALID_KG_TYPES.has(node.kgType) && !allowedExtraKgTypes.has(node.kgType)) {
       errors.push(`${node.repo}/${node.path}: invalid kg.type "${node.kgType}"`)
     }
     for (const [type, targets] of Object.entries(node.relations ?? {})) {
+      if (node.sidecarSchema === SOURCE_SIDECAR_V2_SCHEMA && type === 'ext') continue
       if (!VALID_RELATION_TYPES.has(type)) errors.push(`${node.repo}/${node.path}: invalid kg.relations type "${type}"`)
       if (!Array.isArray(targets)) {
         errors.push(`${node.repo}/${node.path}: kg.relations.${type} must be a list`)

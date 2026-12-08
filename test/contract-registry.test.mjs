@@ -97,6 +97,9 @@ const INVALID_EXPECTATIONS = new Map([
     ['unknown-relation-kind.v1.json', /\/kg\/relations.*must NOT have additional properties/],
     ['missing-audience.v1.json', /must have required property 'audience'/],
   ])],
+  ['knowledge-source-sidecar-v2', new Map([
+    ['unknown-status.v2.json', /\/kg\/status.*must be equal to one of the allowed values/],
+  ])],
   ['git-promote-event', new Map([
     ['provision-named-revocable.v1.json', /\/event\/(type|disclosure_class|revocable).*must be equal to constant/],
   ])],
