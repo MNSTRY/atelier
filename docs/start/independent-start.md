@@ -87,3 +87,5 @@ it does not hide private files from someone who can read the repository. Share
 only an explicitly prepared bounded view, and retain owner-controlled source
 application. Public tooling does not supply a managed MNSTRY runtime or confer
 runtime admission.
+
+Optional: [Ways to help and what to expect from us](../guides/reciprocity.md).

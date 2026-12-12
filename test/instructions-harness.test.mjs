@@ -25,6 +25,7 @@ import {
   CURRENT_TOOLING_REV,
   CURRENT_TOOLING_SHA256,
   TOOLING_BLOCK_BODY,
+  TOOLING_BLOCK_V1,
   TOOLING_REV_LEDGER,
   hashBlockBody,
   renderToolingBlock,
@@ -55,6 +56,7 @@ function runCli(cwd, args) {
 
 test('TOOLING_REV_LEDGER pins a literal hash matching TOOLING_BLOCK_BODY and cited CLI commands are valid', () => {
   assert.equal(TOOLING_REV_LEDGER[1], '7f8524363cc6fc5403b3de21315d8657f6b7d97323a6981fd6c95dfbee4e4077')
+  assert.equal(hashBlockBody(TOOLING_BLOCK_V1), TOOLING_REV_LEDGER[1])
   assert.equal(TOOLING_REV_LEDGER[CURRENT_TOOLING_REV], hashBlockBody(TOOLING_BLOCK_BODY))
   assert.equal(TOOLING_REV_LEDGER[CURRENT_TOOLING_REV], CURRENT_TOOLING_SHA256)
 
@@ -82,10 +84,11 @@ posixTest('two-clone upgrade preserves BOM, CRLF, and Clone B edits while handli
   execFileSync('git', ['-C', repoA, 'commit', '-q', '-m', 'Initial commit'])
 
   // Clone A previews and applies rev=1 block.
-  const plan1 = planInstructionSync({ workspaceRoot: repoA })
+  const previous = { workspaceRoot: repoA, currentRev: 1, body: TOOLING_BLOCK_V1 }
+  const plan1 = planInstructionSync(previous)
   assert.equal(plan1.applyAllowed, true, JSON.stringify(plan1.blockers))
   assert.equal(plan1.entries[0].action, 'insert')
-  const receipt1 = applyInstructionSync({ workspaceRoot: repoA, confirm: plan1.planDigest })
+  const receipt1 = applyInstructionSync({ ...previous, confirm: plan1.planDigest })
   assert.equal(receipt1.ok, true)
   assert.equal(fs.existsSync(path.join(repoA, '.atelier-instructions-lock.json')), false)
 
@@ -267,11 +270,11 @@ test('parser enforces strict 7-state precedence, fence awareness, and malformed 
 
   // marker-repair: body matches shipped (with CRLF/trailing spaces normalized) while marker sha256 is wrong
   const bodyWithTrailing = TOOLING_BLOCK_BODY.split('\n').map((l) => `${l}   `).join('\r\n')
-  const wrongMarkerHash = `<!-- atelier:tooling:start rev=1 sha256=${'f'.repeat(64)} -->\r\n${bodyWithTrailing}\r\n<!-- atelier:tooling:end -->\r\n`
+  const wrongMarkerHash = `<!-- atelier:tooling:start rev=${CURRENT_TOOLING_REV} sha256=${'f'.repeat(64)} -->\r\n${bodyWithTrailing}\r\n<!-- atelier:tooling:end -->\r\n`
   const parsedRepair = parseToolingBlock(Buffer.from(wrongMarkerHash, 'utf8'))
   assert.equal(parsedRepair.state, 'marker-repair')
   const repairedBytes = computeSyncedBytes(Buffer.from(wrongMarkerHash, 'utf8'), parsedRepair)
-  assert.equal(repairedBytes.toString('utf8').includes(`rev=1 sha256=${CURRENT_TOOLING_SHA256} -->`), true)
+  assert.equal(repairedBytes.toString('utf8').includes(`rev=${CURRENT_TOOLING_REV} sha256=${CURRENT_TOOLING_SHA256} -->`), true)
   assert.equal(repairedBytes.toString('utf8').includes(bodyWithTrailing), true, 'marker-repair preserves body formatting')
 
   // Removal byte splicing edge cases (BOM at line 1, top of file, no-trailing-newline)

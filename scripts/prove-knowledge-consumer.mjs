@@ -150,11 +150,23 @@ try {
   const entry = path.join(installedRoot, bin)
   const atelier = (label, args, options = {}) => run(label, process.execPath, [entry, ...args], options)
 
+  const giving = parse(atelier('read voluntary options without a workspace', ['contribute', '--json'], { cwd: temp }))
+  check('contribution options are offline and optional', giving?.sent === false && giving.saved === false && giving.options?.length === 5)
+  const discovery = parse(atelier('preview an invented discovery', ['contribute', 'discovery', '--stdin', '--json'], {
+    cwd: temp, input: JSON.stringify({ problem: 'Two lists', approach: 'Compare labels', result: 'One overlap', limits: 'Names can change' }),
+  }))
+  check('only the example is previewed', discovery?.sent === false && discovery.saved === false && !discovery.preview?.environment && discovery.preview?.message.includes('One overlap'))
+  check('the guide and agent instructions ship together', ['docs/guides/reciprocity.md', 'skills/claude/atelier-contribute/SKILL.md', 'skills/codex/atelier-contribute/SKILL.md'].every(file => fs.existsSync(path.join(installedRoot, file))))
+
   atelier('init the canonical starter', ['init', '--template', 'knowledge-workspace', '--target', ws], { cwd: temp })
   run('git init', 'git', ['init', '-q'])
   run('git add', 'git', ['add', '-A'])
   run('git commit', 'git', ['commit', '-q', '-m', 'starter'])
   check('knowledge check is structurally valid', parse(atelier('knowledge check', ['knowledge', 'check']))?.status === 'structurally-valid')
+  const verified = parse(atelier('verify workspace', ['workspace', 'verify', '--json']))
+  check('mechanical checks do not claim activation', verified?.ok && verified.lifecycle?.stages?.operationalized === 'unknown')
+  const checkpoint = parse(atelier('checkpoint the workspace', ['workspace', 'checkpoint']))
+  check('checkpoint matches verification', Boolean(checkpoint?.snapshot) && checkpoint.snapshot === verified?.snapshot)
   atelier('graph', ['graph'])
   atelier('build', ['build'])
 
@@ -199,6 +211,8 @@ try {
   run('commit the owner correction', 'git', ['commit', '-q', '-am', 'owner correction'])
   atelier('graph after the correction', ['graph'])
   const stale = parse(atelier('evaluate after the correction', ['knowledge', 'evaluate'], { expect: 1 }))
+  const changes = parse(atelier('return after the correction', ['workspace', 'changes', '--stdin', '--json'], { input: JSON.stringify(checkpoint) }))
+  check('return identifies changed evidence', changes?.comparison?.changed.includes('sources') && changes.issues.some(item => item.code === 'evidence-stale'))
   check('the corrected source is reported stale by evaluation',
     stale?.schema === 'atelier-knowledge-evaluation@v1' && (stale.cases ?? []).some((c) => (c.runs?.graph?.stale ?? []).includes('loan:inspection')))
   const reopened = parse(atelier('read the earlier session after the correction', ['knowledge', 'session', 'read'], { input: JSON.stringify({ sessionId }) }))

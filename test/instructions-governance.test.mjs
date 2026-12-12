@@ -31,7 +31,7 @@ import {
   recordInstructionObservation,
   validateInstructionStewardDocument,
 } from '../src/instructions/governance.mjs'
-import { TOOLING_REV_LEDGER } from '../src/instructions/tooling-block.mjs'
+import { TOOLING_BLOCK_V1, TOOLING_REV_LEDGER } from '../src/instructions/tooling-block.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const BIN = path.join(ROOT, 'bin', 'atelier.mjs')
@@ -620,8 +620,9 @@ test('baseline anti-bypass, confirmation binding, merge vs --replace, workspace-
     recordInstructionBaseline({ workspaceRoot: dir, confirm: baseCleanStat.reviewDigest })
 
     // Clean insert -> tooling-only-changed
-    const insPlan = planInstructionSync({ workspaceRoot: dir, targets: ['AGENTS.md'] })
-    applyInstructionSync({ workspaceRoot: dir, targets: ['AGENTS.md'], confirm: insPlan.planDigest })
+    const previous = { workspaceRoot: dir, targets: ['AGENTS.md'], currentRev: 1, body: TOOLING_BLOCK_V1 }
+    const insPlan = planInstructionSync(previous)
+    applyInstructionSync({ ...previous, confirm: insPlan.planDigest })
     assert.equal(inspectInstructionBaseline({ workspaceRoot: dir }).files.find((f) => f.canonicalTarget === 'AGENTS.md').status, 'tooling-only-changed')
 
     // Clean update (rev=1 -> rev=2 via ledger) -> tooling-only-changed

@@ -5,6 +5,11 @@ The [responsibility architecture](reference/architecture.md) and versioned contr
 
 ## Start here
 
+- [Understand and sustain an existing workspace](guides/workspace.md)
+- [Develop a practice from actual work](guides/workspace-practice.md)
+- [Test ordinary requests in a real host](guides/workspace-acceptance.md)
+- [Give and follow up on workspace feedback](guides/workspace-feedback.md)
+- [Reciprocity and our commitments](guides/reciprocity.md)
 - [Start Atelier independently](start/independent-start.md)
 - [Install](start/install.md)
 - [Set up a graph that earns its context](start/knowledge-setup.md)

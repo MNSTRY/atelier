@@ -29,6 +29,8 @@ Usage:
 Core commands:
   init                            Create a blank-slate project from a template.
   adopt                           Add Atelier to an existing repo/workspace.
+  workspace status|discover|orient Inspect working context, possibilities and gaps.
+  workspace verify|recover|review Check evidence, recovery and reported use.
   setup --yes                     Repair ignored local machine state.
   graph [--check]                 Build or check the knowledge graph.
   graphmark check [--json]        Verify GraphMark records: contract, edition and audience.
@@ -50,6 +52,7 @@ Core commands:
   export --dry-run FILE           Validate atelier-export@v1 dry-run artifact.
   support bundle --dry-run        Preview a no-send support bundle.
   feedback --message TEXT         Write a local, never-sent feedback report.
+  contribute                      Explore voluntary ways to help, offline.
   announcements list              List and verify MNSTRY announcements.
   sync enroll                     Explicitly enroll one repository for supervision.
   sync status                     Fully observe the enrolled repository.
@@ -134,7 +137,9 @@ test('command map exposes the dispatch table for introspection', () => {
   assert.deepEqual(commandMap.get('graphmark'), ['src/commands/graphmark.mjs'])
   assert.deepEqual(commandMap.get('check'), ['src/commands/check.mjs'])
   assert.deepEqual(commandMap.get('instructions'), ['src/commands/instructions.mjs'])
-  assert.equal(commandMap.size, 75)
+  assert.deepEqual(commandMap.get('workspace'), ['src/commands/workspace.mjs'])
+  assert.deepEqual(commandMap.get('contribute'), ['src/commands/contribute.mjs'])
+  assert.equal(commandMap.size, 77)
   assert.deepEqual(commandMap.get('extension'), ['src/commands/extension.mjs'])
   assert.deepEqual(commandMap.get('extension:init'), ['src/commands/extension.mjs', 'init'])
   assert.deepEqual(commandMap.get('extension:bundle'), ['src/commands/extension.mjs', 'bundle'])
