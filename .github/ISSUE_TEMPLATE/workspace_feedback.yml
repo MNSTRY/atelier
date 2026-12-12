@@ -1,0 +1,64 @@
+name: Workspace feedback
+description: Ask for setup help, show a product problem or suggest a better way to work.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public and permanent.** Use an invented example, including its structure.
+        No client material, private methods, names, paths, secrets, transcripts, logs or attachments.
+        Never paste a report. If you used `atelier contribute` or `atelier workspace contribute`, review and
+        copy only the individual example fields you choose to share. No command is required.
+        For a discovery, choose the opportunity option. Describe your problem and approach,
+        the goal, what worked and where it stops working. We ask separately before giving credit.
+
+        For a possible vulnerability, stop and [report privately](https://github.com/MNSTRY/atelier/security/advisories/new).
+        For the process and how to follow up, see [workspace feedback](https://github.com/MNSTRY/atelier/blob/main/docs/guides/workspace-feedback.md).
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What would help?
+      options:
+        - Not sure yet
+        - Setup help
+        - A product correction
+        - An opportunity to improve the workflow
+    validations:
+      required: true
+  - type: textarea
+    id: attempt
+    attributes:
+      label: What did you try?
+      description: Give the goal and shortest invented steps. Include the Atelier version if known.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      description: What would a successful result look like?
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened?
+      description: Describe what helped, what got in the way or what was missing.
+    validations:
+      required: true
+  - type: textarea
+    id: recovery
+    attributes:
+      label: What helped you recover, or where does your approach stop working?
+      description: A workaround or limitation can help us understand the cost.
+  - type: textarea
+    id: request
+    attributes:
+      label: What would you like to change or understand?
+      description: A question is enough. Mention a related public Atelier issue number if known.
+  - type: checkboxes
+    id: public-example
+    attributes:
+      label: Public sharing
+      options:
+        - label: I reviewed the exact text and can share this invented example publicly and permanently.
+          required: true

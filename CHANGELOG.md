@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+### Added
+- `atelier workspace` and the experimental `@mnstry/atelier/workspace` API support project orientation, discovery, impact review, private checkpoints, return after changes and recovery. Mechanical verification is separate from observed host behavior and user-reported value.
+- `atelier workspace develop` helps compare options against the owner's goals and corrections. `atelier workspace acceptance` provides a protocol for testing ordinary requests and fresh starts in a real host.
+- `atelier contribute` explains voluntary ways to help and previews invented examples locally. `atelier workspace follow-up` drafts issue responses without sending them or claiming a release. Neither command requires access to a project.
+- Bundled Codex and Claude skills cover workspace use and explicitly requested contribution guidance.
+
+### Upgrading
+- Managed tooling revision 2 adds workspace guidance. Upgrading the package does not rewrite existing instructions. Review `atelier instructions status` and preview `atelier instructions sync` before approving any update. See the [instructions guide](docs/guides/instructions-harness.md).
+
 ## 0.4.1
 
 ### Added

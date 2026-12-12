@@ -21,7 +21,7 @@ concise guidance telling coding agents how to invoke Atelier reliably (including
 `npx --no-install mnstry-atelier`) and which read-only checks to run:
 
 ```markdown
-<!-- atelier:tooling:start rev=1 sha256=... -->
+<!-- atelier:tooling:start rev=2 sha256=... -->
 ...shipped Atelier tooling guidance...
 <!-- atelier:tooling:end -->
 ```
@@ -34,6 +34,11 @@ concise guidance telling coding agents how to invoke Atelier reliably (including
   untouched.
 - **Never downgrades:** If a repository carries a block from a newer `rev` than
   the installed CLI, `sync` refuses to downgrade and reports `older-cli`.
+
+Revision 2 adds guidance for ordinary requests, resumption, discovery and
+impact review using the [workspace commands](workspace.md). Revision 1 remains
+recognizable. Preview the change before syncing. Existing files do not change
+on package upgrade. A current block confirms bytes, not host activation.
 
 ## Core commands
 

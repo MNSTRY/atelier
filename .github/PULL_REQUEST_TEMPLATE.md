@@ -28,6 +28,7 @@ it. If this is docs-only or a pure refactor, say so.
 - [ ] Every commit carries a DCO sign-off (`git commit -s`). Unsigned commits are not merged.
 - [ ] No client material, private methodology, key material, or absolute home paths — in code, fixtures, comments, or commit messages.
 - [ ] Any new fixture is fictional: invented brands, invented content, real mechanics.
+- [ ] If responding to community feedback, link the public issue and test, note the issue in the relevant changelog entry, and obtain permission for any personal credit. Follow up on the issue after verifying release.
 - [ ] Gates run locally and pass:
 
 ```bash

@@ -170,4 +170,7 @@ if (fs.existsSync(projectPath)) {
   const project = resolveProjectConfig({ cwd: target, argv: ['--project', projectPath] })
   writeAtelierLock({ project, templateId })
   console.log(`wrote Atelier lock at ${path.join(target, 'atelier.lock.json')}`)
+  if (process.stdout.isTTY && !process.env.CI && process.env.ATELIER_NONINTERACTIVE !== '1') {
+    console.log('Setup guide: https://github.com/MNSTRY/atelier/blob/main/docs/start/install.md')
+  }
 }

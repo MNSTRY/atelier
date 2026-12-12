@@ -23,6 +23,16 @@ for MNSTRY.
 > the signal that moves this forward. The agreement below is what will govern
 > contributions once they open, and it is written to be ready when they do.
 
+For workspace help, product problems or improvement ideas, use the
+[workspace feedback form](https://github.com/MNSTRY/atelier/issues/new?template=workspace_feedback.yml).
+Share only a small invented example. [Follow the issue](docs/guides/workspace-feedback.md)
+through triage, a decision and any eventual release or retry. For a possible
+vulnerability, **do not open a public issue**; see [SECURITY.md](SECURITY.md).
+
+[Reciprocity and our commitments](docs/guides/reciprocity.md) covers ways to
+help without code, how we handle feedback and when we ask before giving credit.
+Participation is never a condition of access or help.
+
 ## The license terms: inbound equals outbound
 
 Contributions are accepted under exactly the license this project gives you:

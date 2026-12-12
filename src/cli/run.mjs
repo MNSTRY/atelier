@@ -17,6 +17,7 @@ export const commandMap = new Map([
   ['graph', ['src/commands/graph.mjs']],
   ['graphmark', ['src/commands/graphmark.mjs']],
   ['knowledge', ['src/commands/knowledge.mjs']],
+  ['workspace', ['src/commands/workspace.mjs']],
   ['enroll', ['src/commands/enroll.mjs']],
   ['project', ['src/commands/project.mjs']],
   ['build', ['src/commands/project.mjs']],
@@ -65,6 +66,7 @@ export const commandMap = new Map([
   ['disclosure:check', ['src/commands/disclosure.mjs', 'check']],
   ['attestation', ['src/commands/attestation.mjs']],
   ['feedback', ['src/commands/feedback.mjs']],
+  ['contribute', ['src/commands/contribute.mjs']],
   ['feedback:check', ['src/commands/feedback.mjs', 'check']],
   ['announcements', ['src/commands/announcements.mjs']],
   ['announcements:list', ['src/commands/announcements.mjs', 'list']],
@@ -122,6 +124,8 @@ Usage:
 Core commands:
   init                            Create a blank-slate project from a template.
   adopt                           Add Atelier to an existing repo/workspace.
+  workspace status|discover|orient Inspect working context, possibilities and gaps.
+  workspace verify|recover|review Check evidence, recovery and reported use.
   setup --yes                     Repair ignored local machine state.
   graph [--check]                 Build or check the knowledge graph.
   graphmark check [--json]        Verify GraphMark records: contract, edition and audience.
@@ -143,6 +147,7 @@ Core commands:
   export --dry-run FILE           Validate atelier-export@v1 dry-run artifact.
   support bundle --dry-run        Preview a no-send support bundle.
   feedback --message TEXT         Write a local, never-sent feedback report.
+  contribute                      Explore voluntary ways to help, offline.
   announcements list              List and verify MNSTRY announcements.
   sync enroll                     Explicitly enroll one repository for supervision.
   sync status                     Fully observe the enrolled repository.
@@ -235,6 +240,23 @@ reviewed baselines. Surrounding user content is never modified.`,
     coauthor: `Usage: ${c} coauthor start|read|event|recover
 
 Read one JSON request from stdin (maximum 1 MiB). Start takes {"config":{"id":"SESSION","fields":[{"id":"FIELD","source":{"ref":"packet.md","digest":"SHA256"}}]}}. Read/recover take {"sessionId":"SESSION"}. Event takes {"sessionId":"SESSION","event":{"id":"UNIQUE","expectedRevision":0,"type":"answer","text":"ANSWER"}}. Run from the intended Git workspace with ignored .atelier-local/. Saves are private drafts, never canonical source edits.`,
+    workspace: `Usage: ${c} workspace [status|discover|verify|recover|checkpoint] [--project FILE] [--json]
+       ${c} workspace discover [--stdin] | orient [--question TEXT | --stdin]
+       ${c} workspace impact --id RECORD [--stdin]
+       ${c} workspace integrate --target AGENTS.md|CLAUDE.md|GEMINI.md
+       ${c} workspace changes --stdin | review [--stdin] | contribute --stdin
+       ${c} workspace develop [--stdin] | acceptance [--stdin] | follow-up --stdin
+
+Local, read-only. Start at the intended project root. All except contribute, acceptance
+and follow-up accept --project FILE and --expected BINDING (from status --json).
+No parent search. develop compares practice examples and goals. acceptance lists
+fresh-session trials or checks observations. follow-up drafts a public issue reply.
+Only use a trusted, permitted project. Deep checks inspect enrolled sources; status,
+integrate and orient without a question do not build a graph. --stdin reads bounded
+JSON: {"question":"..."}, use records, a checkpoint, observations or invented feedback.
+checkpoint emits JSON for changes. Reports can be private. verify exits 1 on blocking
+mechanical issues. No host activation, acceptance, repair or sharing is inferred.
+See docs/guides/workspace.md for input formats, integration, undo and return checks.`,
     knowledge: `Usage: ${c} knowledge check|context|evaluate|dashboard [--project FILE] [--plan FILE]
        ${c} knowledge session start|read|event|recover|list [--project FILE] [--plan FILE]
        ${c} knowledge semantic begin|status|reconcile|complete|proposals|contribution|relation|record|cascade|context|project
@@ -304,6 +326,14 @@ Scans Git-tracked files, or staged index blobs with --staged, without following 
   ${c} attestation keygen --key-id ID [--algorithm ed25519|es256] [--out FILE]
 
 Records and checks admission decisions. hash prints the canonical payload hash (RFC 8785 JCS, SHA-256). sign reads the local signing key file. verify reads a public key file and exits 1 when it judges the attestation invalid. keygen writes the signing key file mode 0600 on POSIX, refuses to overwrite, and prints only the public key document.`,
+    contribute: `Usage: ${c} contribute [star|share|feedback|discovery|improve] [--json]
+       ${c} contribute feedback|discovery --stdin [--json]
+
+Optional ways to help the open-source Atelier project. No account or project
+is needed to read this guide. Nothing is opened, recorded or sent by the command.
+Only --stdin reads an invented example for local preview (one JSON object,
+128 KiB maximum). Run a topic without --stdin for its fields and destination.
+See docs/guides/reciprocity.md.`,
     feedback: `Usage:
   ${c} feedback create --message TEXT | --message-file PATH [--context FILE] [--include-gates]
   ${c} feedback check FILE

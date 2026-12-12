@@ -34,19 +34,19 @@ The registry is the distribution channel of record, as `docs/reference/continuit
 commits:
 
 ```bash
-npm install --save-dev @mnstry/atelier@0.4.1
+npm install --save-dev @mnstry/atelier@0.5.0
 ```
 
 Installing from the matching Git tag resolves to the same reviewed commit:
 
 ```bash
-npm install --save-dev "git+https://github.com/MNSTRY/atelier.git#v0.4.1"
+npm install --save-dev "git+https://github.com/MNSTRY/atelier.git#v0.5.0"
 ```
 
 Or over SSH:
 
 ```bash
-npm install --save-dev "git+ssh://git@github.com/MNSTRY/atelier.git#v0.4.1"
+npm install --save-dev "git+ssh://git@github.com/MNSTRY/atelier.git#v0.5.0"
 ```
 
 Keep the `@mnstry/` scope — see the command-form note above for why the
@@ -299,3 +299,5 @@ complete installed workflow, source ownership, asserted identity and save/resume
 `atelier lock provenance` distinguishes declared install origin, observed package
 bytes and verified clean-checkout binding. It never substitutes the consumer
 repository's HEAD for the installed package.
+
+Optional: [Ways to help and what to expect from us](../guides/reciprocity.md).

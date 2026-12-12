@@ -7,9 +7,29 @@ give people, agents, and tools a bounded view of the work. Git remains the
 source of record. Your files remain plain text. The authoring runtime remains
 local, with zero telemetry and Apache-2.0 licensing.
 
-- **Current package:** `@mnstry/atelier@0.4.1` (Node.js 22 or 24)
+- **Current package:** `@mnstry/atelier@0.5.0` (Node.js 22 or 24)
 - **Stability & contracts:** [stability manifest](contracts/stability-manifest.v1.json) · [contract stability](docs/reference/contract-stability.md) · [security & egress limits](SECURITY.md)
 - **Release history:** [CHANGELOG.md](CHANGELOG.md)
+- **Ways to help, if you like:** [Reciprocity](#reciprocity)
+
+## Start with the work you already have
+
+From a trusted project, use its local executable. `atelier workspace status`
+checks the selected root without building the graph. `atelier workspace discover`
+connects declared work, repeated inputs and retrieval gaps to possibilities for
+human review. Ask your assistant “What could I do with this work that I am not
+doing today?” or “What would need reconsidering if this decision changed?”
+The bundled `atelier-workspace` skill guides that conversation. Installation
+alone does not load a skill or prove that a host will use it.
+
+No project yet? Compare supplied activity labels without changing the repository.
+See [Understand and sustain a workspace](docs/guides/workspace.md) for the
+read-only CLI, private inputs, integration preview and return checks.
+
+Use [practice development](docs/guides/workspace-practice.md) to compare options
+against the person's goals and constraints, [fresh-session trials](docs/guides/workspace-acceptance.md)
+to check what the assistant actually does, and [voluntary feedback](docs/guides/workspace-feedback.md)
+to follow an invented example from a question to a resolution.
 
 ## Try it locally
 
@@ -18,7 +38,7 @@ graph, project its local review surface, and watch the export boundary enforce
 itself offline:
 
 ```bash
-npm install --save-dev @mnstry/atelier@0.4.1
+npm install --save-dev @mnstry/atelier@0.5.0
 npx mnstry-atelier init --fixture=sample-workspace --target ./sample
 npx mnstry-atelier graph --project ./sample/atelier.project.json
 npx mnstry-atelier project --project ./sample/atelier.project.json
@@ -546,7 +566,7 @@ Node.js 22 (22.18.0 or later) or Node.js 24 (24.13.1 or later) is required.
 Pin the exact version in production toolchains:
 
 ```bash
-npm install --save-dev @mnstry/atelier@0.4.1
+npm install --save-dev @mnstry/atelier@0.5.0
 ```
 
 Start with [independent setup](./docs/start/independent-start.md) or
@@ -556,7 +576,7 @@ API and architecture references, and maintainer controls.
 
 ## Status and command reference
 
-Current package: `@mnstry/atelier@0.4.1`.
+Current package: `@mnstry/atelier@0.5.0`.
 
 `@mnstry/atelier` is in its `0.x` series: contracts and `stable`-tier exports
 are enforced by compatibility gates, while `beta` and `experimental` exports
@@ -581,6 +601,7 @@ atelier export
 atelier context flow
 atelier support bundle
 atelier feedback
+atelier contribute
 atelier announcements
 atelier attestation
 atelier promote
@@ -591,9 +612,22 @@ atelier lock
 Run `atelier --help` or `atelier <command> --help` for the current flags. The
 full command behavior is also covered by the package's executable tests.
 
+## Reciprocity
+
+If Atelier has helped you, a [star on GitHub](https://github.com/MNSTRY/atelier)
+can help others find it. Your GitHub account may be publicly associated with
+the project. You can also share it with a colleague, tell us what didn't
+work, show a reusable discovery with an invented example, suggest an
+improvement, or help someone else without telling us.
+
+Nothing is owed. Using Atelier and getting help don't depend on participating.
+Run `atelier contribute` for offline options, or read [how to give back and
+what we owe you in return](docs/guides/reciprocity.md).
+
 ## Contributing and license
 
-Contributions are welcome through [the contribution guide](./CONTRIBUTING.md).
+Issues and questions are welcome. Outside pull requests are not open yet.
+See [the contribution agreement](https://github.com/MNSTRY/atelier/blob/main/CONTRIBUTING.md).
 MNSTRY Atelier is released under [Apache-2.0](./LICENSE).
 
 ## Experimental hosted vault contract
