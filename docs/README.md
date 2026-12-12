@@ -86,6 +86,7 @@ The [responsibility architecture](reference/architecture.md) and versioned contr
 - [Assurance controls and evidence map](maintainers/assurance-controls.md)
 - [Consumer compatibility matrix](maintainers/consumer-compatibility-matrix.md)
 - [Describing the Atelier](maintainers/describing-the-atelier.md)
+- [Feedback triage, follow-through and return verification](maintainers/feedback-triage-and-follow-through.md)
 - [Release engineering](maintainers/release-engineering.md)
 
 ## Knowledge Health

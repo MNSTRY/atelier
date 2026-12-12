@@ -1,5 +1,6 @@
 name: Workspace feedback
 description: Ask for setup help, show a product problem or suggest a better way to work.
+labels: ["workspace-feedback"]
 body:
   - type: markdown
     attributes:
