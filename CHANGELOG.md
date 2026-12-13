@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+### Changed
+- The bundled Codex and Claude workspace skills now offer a small example when someone is unsure where to start. They can work with a fragment or an invented example without requesting project access or a formal brief.
+- On return, the skills direct assistants to check current sources, permissions and exceptions before reusing prior work. A saved note is a pointer, not approval. These are guidance changes, not automatic memory or access controls.
+
 ## 0.5.0
 
 ### Added
