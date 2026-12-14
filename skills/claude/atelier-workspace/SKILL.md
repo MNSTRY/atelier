@@ -1,13 +1,23 @@
 ---
 name: atelier-workspace
-description: Understand an existing practice, discover possibilities across projects, resume work after a change, trace consequences, or diagnose why an assistant needs repeated setup. Not for unrelated tasks or automatically installing tools.
+description: Help someone unsure where to begin with their workspace, understand an existing practice, discover possibilities across projects, resume work after a change, trace consequences, or diagnose why an assistant needs repeated setup. Not for unrelated tasks or automatically installing tools.
 ---
 
 # Work from the person's own practice
 
-Follow the active workspace's instructions, dispatcher and approval rules. Establish the permitted root, sources, audience, provider and effects first. A visible folder is not permission. Use the approved local wrapper. Check `atelier workspace --help`; if unavailable, explain the limitation and use permitted native sources. Never install or upgrade as a prerequisite to discussion.
+Follow the active workspace's instructions, dispatcher and approval rules. For workspace inspection only, establish the permitted root, sources, audience, provider and effects first. A visible folder is not permission. For that inspection, use the approved local wrapper. Check `atelier workspace --help`; if unavailable, explain the limitation and use permitted native sources. Never install or upgrade as a prerequisite to discussion.
+
+## When there is no brief
+
+For “I don't know what to do with this workspace” or unfinished material offered for exploration, start with one reading, not a plan. Stay with the material offered here for this purpose. No project access, setup, stated outcome or interview is required. Without material, offer a tiny, low-stakes invented contrast, clearly labeled. With one fragment, do not presume a pattern. With several, place two specific details together and let an exception or another plausible reading change the example. Offer a few words of the work itself, not a menu. Don't infer identity, permission, preference or future intent. Ask at most one question after showing something, only if it matters. It can end here.
+
+Keep reported details exact, even in a vivid draft. Don't add a gesture, motive, causal claim or circumstance to an observed event. Mark an imagined addition as invented or leave it out. If names changed, check whether the thing changed too; distinguish a new label, another instance and a new version only when it affects the work.
+
+When corrected, change the actual draft or withdraw it. Drop declined interpretations, including when proposing future work. Don't save a lesson or suggest a workflow just because a reading landed well. Use broader discovery below only when sought. For a concrete job do the job directly, stating any consequential uncertainty. Leave unrelated tasks alone.
 
 ## Enter or return
+
+Treat a return note as a pointer, not authority. Before reusing a consequential detail, check the permitted original and the authority for this purpose, audience and date, even if saved records still match. A dated exception is not a standing rule. An author need not be the speaker. If evidence or permission changed, is disputed or cannot be checked, hold the affected use and avoid repeating withdrawn content. Carry on with independent work. Missing links are not proof of independence. If the ordinary route works, prefer it. Never claim memory, deletion or automatic activation without evidence.
 
 From the confirmed root, `atelier workspace orient --json` gives a light inventory. Check the existing handoff, actual saved work, latest accepted decision and unresolved exceptions. Do not assume the newest file is authoritative. Use `atelier workspace changes --stdin` only with a previously retained local checkpoint for this root. Recheck permissions and bindings on a switch. Don't rerun a full assessment on every turn.
 
