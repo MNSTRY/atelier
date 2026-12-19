@@ -9,6 +9,14 @@ workspace between Atelier package releases. The flow is local-only: it does not
 provision repositories, contact a Git host, mutate the MNSTRY runtime, or write
 through a browser view.
 
+## Upgrading to 0.5.2
+
+For a combined update and retrospective request, finish the existing updater's
+checks first. After successful installation, read the new `atelier-workspace`
+skill in the installed package for the active host and follow
+[Run a private retrospective](workspace.md#run-a-private-retrospective).
+The package update alone does not update your instructions or skills.
+
 ## Upgrading to 0.3.0
 
 No breaking export removals (`v0.2.0-alpha.4` through `v0.2.0-alpha.25` subpaths
@@ -405,7 +413,7 @@ For registry installs, pin the exact version and record the resolved version
 in the lockfile:
 
 ```bash
-npm install --save-dev @mnstry/atelier@0.5.1
+npm install --save-dev @mnstry/atelier@0.5.2
 npx mnstry-atelier lock write --project ./atelier.project.json
 ```
 
@@ -413,7 +421,7 @@ For Git installs, pin the release tag rather than a branch, so the lock file
 records exactly what was reviewed:
 
 ```bash
-npm install --save-dev "git+https://github.com/MNSTRY/atelier.git#v0.5.1"
+npm install --save-dev "git+https://github.com/MNSTRY/atelier.git#v0.5.2"
 npx mnstry-atelier lock write --project ./atelier.project.json
 ```
 

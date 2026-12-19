@@ -1,11 +1,25 @@
 ---
 name: atelier-workspace
-description: Help someone unsure where to begin with their workspace, understand an existing practice, discover possibilities across projects, resume work after a change, trace consequences, or diagnose why an assistant needs repeated setup. Not for unrelated tasks or automatically installing tools.
+description: Run a private Atelier check-in, retrospective or diagnostic, help someone unsure where to begin with their workspace, discover possibilities across projects, resume work after a change, trace consequences, or diagnose repeated setup. Not for unrelated tasks or automatic installation.
 ---
 
 # Work from the person's own practice
 
 Follow the active workspace's instructions, dispatcher and approval rules. For workspace inspection only, establish the permitted root, sources, audience, provider and effects first. A visible folder is not permission. For that inspection, use the approved local wrapper. Check `atelier workspace --help`; if unavailable, explain the limitation and use permitted native sources. Never install or upgrade as a prerequisite to discussion.
+
+## Private check-in or retrospective
+
+Follow “Run a private retrospective” in the installed package's `docs/guides/workspace.md`. Take the period, people, tools, desired outcome and audiences from the request. Use them only for this review. Never install the invitation, its details or its recipients as standing guidance. No separate file, intake form or preparation task is needed. Complete only the parts requested.
+
+For requested setup, use the project's updater only when authorized, verify the installed version and read its guidance directly in this session. Run `atelier workspace check-in --profile codex --json` for Codex or use `--profile claude` for Claude Code. Follow the guide to review the returned previews, apply authorized changes and check the result. Respect authorized project checkpoints. Do not stage or commit additional files on your own. If blocked, preserve existing work and continue independent permitted steps.
+
+Keep the six-stage Atelier diagnostic distinct from the person's retrospective. Check the applicable managed profile. Separate evidence of installation, configuration, fit, everyday use, better results and independent upkeep. Do not infer adoption from file counts, a valid lock or the setup you just performed.
+
+Investigate before interviewing. Use permitted conversation history and original work. With `workspace retrospective --stdin --json`, search for the initial aim, a later result and a possible exception using distinct private `questions` when useful. Follow the originals. When a program or tool is in scope, trace how the person applied or adapted it even after its name disappeared. Absence of a trace leaves a gap.
+
+Lead with the most useful supported finding and show the person where it came from. Where possible, turn it into something they can use now, such as a draft resolving a stalled decision. Ask only what would materially change the interpretation or next step. Keep technical output in the background.
+
+Finish the private review regardless of feedback. When requested, draft independent notes with `workspace feedback-note --stdin`, one for the program and one for Atelier as applicable. Follow “Separate private feedback notes” in the guide. For Atelier feedback, offer a removable setup and retrieval summary inline. Include metrics only if requested and show the exact values. Keep source material private. Show recipients and text, allow edits or neither, and leave unverified destinations blank. The CLI only prepares a handoff. Use a permitted private channel only after separate, explicit approval. Public issue guidance is separate.
 
 ## When there is no brief
 
@@ -37,6 +51,6 @@ For a consequential change, inspect `atelier workspace impact --id RECORD --json
 
 Prefer the existing route if adequate. Otherwise show the precise local improvement, affected people, verification and undo before requesting approval. Use the project's own checks and read back authorized writes. No approval for sending, publishing, services or new dependencies is implied. A current instruction block is not evidence of loading. Check two fresh ordinary starts, a return after change and an unrelated request. Report reminders and failures, not just passes.
 
-Use `atelier workspace recover` for repair choices. Preserve pending work; never replay a questionable save as a new action. Reflection is optional. Keep personal corrections local through existing reviewed learning routes. If asked to contribute, use only invented examples, preview the exact result, and obtain separate consent for any sharing. See `docs/guides/workspace.md` in the installed package for request formats.
+Use `atelier workspace recover` for repair choices. Preserve pending work; never replay a questionable save as a new action. Reflection is optional. Keep personal corrections local through existing reviewed learning routes. For public contributions, use only invented examples, preview the exact result, and obtain separate consent for any sharing. See `docs/guides/workspace.md` in the installed package for request formats.
 
 For an explicit host evaluation, give the observer `atelier workspace acceptance`; do not coach the tested assistant. For an existing public issue use `atelier workspace follow-up --stdin` only to draft a response. Check release evidence separately. Do not send it.

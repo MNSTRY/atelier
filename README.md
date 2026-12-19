@@ -7,7 +7,7 @@ give people, agents, and tools a bounded view of the work. Git remains the
 source of record. Your files remain plain text. The authoring runtime remains
 local, with zero telemetry and Apache-2.0 licensing.
 
-- **Current package:** `@mnstry/atelier@0.5.1` (Node.js 22 or 24)
+- **Current package:** `@mnstry/atelier@0.5.2` (Node.js 22 or 24)
 - **Stability & contracts:** [stability manifest](contracts/stability-manifest.v1.json) · [contract stability](docs/reference/contract-stability.md) · [security & egress limits](SECURITY.md)
 - **Release history:** [CHANGELOG.md](CHANGELOG.md)
 - **Ways to help, if you like:** [Reciprocity](#reciprocity)
@@ -31,6 +31,14 @@ against the person's goals and constraints, [fresh-session trials](docs/guides/w
 to check what the assistant actually does, and [voluntary feedback](docs/guides/workspace-feedback.md)
 to follow an invented example from a question to a resolution.
 
+Start a [private check-in with one message](docs/guides/workspace.md#invite-someone-with-one-message).
+The updated package includes the assistant's instructions for setup and review.
+The [private retrospective](docs/guides/workspace.md#run-a-private-retrospective)
+uses only permitted evidence available to the assistant. The CLI can prepare
+recipient-specific notes and local mail compose links. It never opens a mail
+client or sends feedback. Any mail action belongs to the participant or their
+separately authorized host and can expose the sender's identity.
+
 ## Try it locally
 
 Create a disposable synthetic workspace, compile its deterministic knowledge
@@ -38,7 +46,7 @@ graph, project its local review surface, and watch the export boundary enforce
 itself offline:
 
 ```bash
-npm install --save-dev @mnstry/atelier@0.5.1
+npm install --save-dev @mnstry/atelier@0.5.2
 npx mnstry-atelier init --fixture=sample-workspace --target ./sample
 npx mnstry-atelier graph --project ./sample/atelier.project.json
 npx mnstry-atelier project --project ./sample/atelier.project.json
@@ -566,7 +574,7 @@ Node.js 22 (22.18.0 or later) or Node.js 24 (24.13.1 or later) is required.
 Pin the exact version in production toolchains:
 
 ```bash
-npm install --save-dev @mnstry/atelier@0.5.1
+npm install --save-dev @mnstry/atelier@0.5.2
 ```
 
 Start with [independent setup](./docs/start/independent-start.md) or
@@ -576,7 +584,7 @@ API and architecture references, and maintainer controls.
 
 ## Status and command reference
 
-Current package: `@mnstry/atelier@0.5.1`.
+Current package: `@mnstry/atelier@0.5.2`.
 
 `@mnstry/atelier` is in its `0.x` series: contracts and `stable`-tier exports
 are enforced by compatibility gates, while `beta` and `experimental` exports

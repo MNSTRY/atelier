@@ -4,7 +4,7 @@ import { readWorkspaceInput } from '../cli/workspace-input.mjs'
 import { inspectWorkspace } from '../workspace/index.mjs'
 
 function argumentsForCommand() {
-  const strings = ['project', 'expected', 'target', 'id', 'question']
+  const strings = ['project', 'expected', 'target', 'id', 'question', 'profile']
   let parsed
   try {
     parsed = parseArgs({ allowPositionals: true, tokens: true, options: {
@@ -32,8 +32,25 @@ function printSummary(report) {
     `Root guidance: ${workspace.instructions.files.map(file => `${file.alias} (managed block: ${file.state})`).join(', ') || 'not found'}`,
     `Host activation: ${lifecycle.activation.join(', ') || 'unverified'}. No changes made.`,
   ]
+  const managed = workspace.instructions.managed
+  if (managed) lines.push(`Managed ${managed.profile} setup: instructions ${managed.instructions}, skills ${managed.skills}`)
+  if (report.checkIn) {
+    const { status, skill, guide, previews } = report.checkIn
+    lines.push(`Setup: ${status}. Read the installed ${skill} and ${guide}.`)
+    for (const args of previews) lines.push('Preview with project CLI (argument array): ' + JSON.stringify(args))
+  }
   if (workspace.records) lines.push(`${workspace.records.eligible} eligible of ${workspace.records.total} records; ${workspace.records.unclassified} unclassified.`)
   for (const item of issues) lines.push(`\n${item.effect}`, `  ${item.next}`)
+  if (report.retrospective) {
+    const { history, comparison, scope } = report.retrospective
+    lines.push(scope)
+    for (const { evidence, next } of report.retrospective.searches ?? []) {
+      lines.push(evidence ? `Private search: ${evidence.sources.length} sources selected. Use --json to inspect them.` : next)
+    }
+    if (comparison) lines.push('Changed components: ' + (comparison.changed.join(', ') || 'none detected'))
+    if (!history.weeks.length) lines.push('No dated observations supplied for this period.')
+    for (const { weekOf, ...counts } of history.weeks) lines.push(weekOf + '  ' + Object.entries(counts).map(([key, n]) => key + ' ' + n).join(', '))
+  }
   if (report.practice) lines.push(...report.practice.lines)
   if (discovery) {
     if (discovery.declared) lines.push(`\nDeclared purpose: ${discovery.declared.purpose}`)
@@ -60,7 +77,7 @@ function printSummary(report) {
   if (impact) lines.push(JSON.stringify(impact, null, 2))
   if (comparison) lines.push(`Changed: ${comparison.changed.join(', ') || 'none detected'}`, ...comparison.next, comparison.scope)
   if (recovery) lines.push(recovery.fallback, recovery.verify)
-  if (['verify', 'review'].includes(report.operation)) {
+  if (['verify', 'review', 'retrospective'].includes(report.operation)) {
     for (const item of report.cases ?? []) lines.push(`${item.id}: graph ${item.graph}, lexical ${item.lexical}`)
     for (const [stage, value] of Object.entries(lifecycle.stages)) lines.push(`${stage}: ${value}`)
     lines.push(lifecycle.scope, `Snapshot: ${report.snapshot}`)
@@ -73,7 +90,7 @@ try {
   const { positionals: [operation = 'status'], values: { json, stdin, ...options } } = argumentsForCommand()
   if (stdin) options.input = await readWorkspaceInput()
   const report = inspectWorkspace(operation, options)
-  if (json || operation === 'checkpoint') console.log(JSON.stringify(report, null, 2))
+  if (json || ['checkpoint', 'retrospective-feedback', 'feedback-note'].includes(operation)) console.log(JSON.stringify(report, null, 2))
   else printSummary(report)
   if ((['verify', 'acceptance'].includes(operation) && !report.ok) || report.impact?.available === false || report.integration?.available === false ||
       (operation === 'orient' && (options.question || stdin) && !report.orientation.evidence)) process.exitCode = 1

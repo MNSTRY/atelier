@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2
+
+### Added
+- `atelier workspace check-in` locates the installed workspace skill and prepares read-only setup previews for the selected assistant. A private retrospective can search up to three questions together while keeping questions and sources out of aggregate feedback.
+- The Codex and Claude workspace skills guide a private retrospective across permitted conversations, decisions and actual results. The agent can complete authorized setup in the same request.
+- `atelier workspace retrospective` compares a previous checkpoint, groups dated observations by week and reuses the workspace review checks. `retrospective-feedback` separately previews selected aggregate fields in memory. Neither operation sends data.
+- A retrospective can check the managed Codex or Claude profile on disk. `atelier workspace feedback-note` prepares separate, editable private notes and optional mail compose links. No destination is built in. Only an Atelier note can include selected aggregate metrics.
+
 ## 0.5.1
 
 ### Changed

@@ -4,6 +4,7 @@ import { commandProject, PROJECT_CONFIG_ENV } from '../project/config.mjs'
 import { REPO_ACCESS_SCHEMA, validateRepoAccessConfig } from '../graph/knowledge-graph.mjs'
 import { checkAtelierLock } from '../upgrade/upgrade.mjs'
 import { inspectInstructionStatus, ROOT_INSTRUCTION_NAMES } from '../instructions/index.mjs'
+import { planSkillSync } from '../skills/steward.mjs'
 import { buildCanonicalGraph, createGraphFileCache } from '../graph/graph.mjs'
 import { contextEligible, digest, inspectKnowledgePlan } from '../knowledge/plan.mjs'
 import { readKnowledgePlan } from '../knowledge/workspace.mjs'
@@ -21,6 +22,7 @@ const remedies = {
   'local-state': ['Local state is not ignored by Git. Avoid saving private drafts.', 'Review ignore rules with the owner, then run atelier doctor.'],
   'lock-missing': ['No project lock was found. This executable does not establish project adoption.', 'Confirm the intended package and review atelier lock check.'],
   'lock-drift': ['The installed package or a locked dependency differs from the project.', 'Compare atelier lock check with the intended version. Do not silently rewrite pins.'],
+  'profile-incomplete': ['The selected managed instructions or skills are incomplete. Custom host routes remain unverified.', 'Review the active instruction route and preview the selected host’s skill sync. Keep owner edits.'],
   'instructions-missing': ['No supported root instruction file found. An existing dispatcher may still work.', 'Check the actual host entry point. Do not create a second router.'],
   'instructions-invalid': ['Root instructions need review. Do not replace local edits.', 'Inspect atelier instructions status --json and resolve conflicts before syncing.'],
   'instructions-pending': ['An instruction adoption was interrupted. Do not start a second write.', 'Inspect atelier practice status with {} on stdin and review the pending recovery.'],
@@ -49,7 +51,33 @@ function entry(file) {
   }
 }
 
-function instructions(root, issues) {
+export function skillProjection(profile) {
+  return {
+    sourceRoot: path.resolve(import.meta.dirname, '../../skills', profile),
+    target: profile === 'codex' ? '.agents/skills' : '.claude/skills',
+  }
+}
+
+function managedProfile(root, profile, status) {
+  const alias = profile === 'codex' ? 'AGENTS.md' : 'CLAUDE.md'
+  const target = status.skippedImports.find(item => item.alias === alias)?.imports ?? alias
+  const file = status.files.find(item => item.aliases.includes(target))
+  const warning = status.warnings.some(item => ['broken-import-target', 'double-load-risk'].includes(item.code))
+  const instructions = warning || !status.ok || status.practiceTransactionPending ? 'blocked' : file?.state ?? 'missing'
+  let skills = 'blocked'
+  try {
+    const plan = planSkillSync({ workspaceRoot: root, ...skillProjection(profile) })
+    if (plan.applyAllowed && plan.actions.some(action => action.name === 'atelier-workspace') &&
+        plan.actions.every(action => ['add', 'update', 'unchanged'].includes(action.type))) {
+      skills = plan.actions.every(action => action.type === 'unchanged') ? 'current' : 'needs-sync'
+    }
+  } catch {
+    // Preserve unreadable or redirected local projections and withhold host details.
+  }
+  return { managed: { profile, instructions, skills }, instructionTarget: file ? target : null }
+}
+
+function instructions(root, issues, profile) {
   try {
     const status = inspectInstructionStatus({ workspaceRoot: root })
     const files = status.files.map(({ alias, state, digest }) => ({ alias, state, digest }))
@@ -58,14 +86,19 @@ function instructions(root, issues) {
       issues.push(issue('instructions-invalid'))
     } else if (!files.length) issues.push(issue('instructions-missing', false))
     else if (files.some(file => ['stale', 'marker-repair'].includes(file.state))) issues.push(issue('instructions-stale', false))
-    return { files, guidanceRev: status.guidanceRev, warnings: status.warnings.map(item => item.code) }
+    const result = { files, guidanceRev: status.guidanceRev, warnings: status.warnings.map(item => item.code) }
+    if (profile) {
+      Object.assign(result, managedProfile(root, profile, status))
+      if (result.managed.instructions !== 'current' || result.managed.skills !== 'current') issues.push(issue('profile-incomplete'))
+    }
+    return result
   } catch {
     issues.push(issue('instructions-invalid'))
     return { files: [], guidanceRev: null, warnings: [] }
   }
 }
 
-export function inspectRoot({ cwd = process.cwd(), project: requested, expected }) {
+export function inspectRoot({ cwd = process.cwd(), project: requested, expected, profile }) {
   const selected = requested ?? process.env[PROJECT_CONFIG_ENV]
   let file = path.resolve(cwd, selected || 'atelier.project.json')
   if (selected && entry(file) === 'directory') file = path.join(file, 'atelier.project.json')
@@ -84,7 +117,7 @@ export function inspectRoot({ cwd = process.cwd(), project: requested, expected 
     managed: 0, external: 0, graph: 'not-checked', constraints: 'not-checked',
     native: ['README.md', 'CONTRIBUTING.md', 'DECISIONS.md', 'HANDOFF.md', ...ROOT_INSTRUCTION_NAMES]
       .filter(name => entry(path.join(root, name)) === 'present'),
-    instructions: instructions(root, issues),
+    instructions: instructions(root, issues, profile),
   }
   const state = { root, summary, issues, parts: { installation: hash(version), instructions: hash(summary.instructions) } }
   if (summary.project === 'missing' && !selected) {

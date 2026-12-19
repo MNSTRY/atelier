@@ -471,6 +471,35 @@ type _CheckLockScroll = typeof lockScroll
     throw new Error(`mnstry-atelier --version returned ${legacyCliOutput.trim()}`)
   }
 
+  // A session can start with no projected skills. Its only instructions for
+  // this flow must be reachable from the installed package, even when hoisted.
+  const workspaceRoot = join(tempRoot, 'private-review')
+  const installed = join(tempRoot, 'node_modules', '@mnstry', 'atelier')
+  run(process.execPath, [atelierCli, 'init', '--template', 'knowledge-workspace', '--target', workspaceRoot], { cwd: tempRoot })
+  run('git', ['init', '--quiet'], { cwd: workspaceRoot })
+  writeFileSync(join(workspaceRoot, 'CLAUDE.md'), '@AGENTS.md\n')
+  const inspect = (args, input) => JSON.parse(execFileSync(process.execPath, [
+    join(tempRoot, atelierCli), 'workspace', ...args, '--json',
+  ], { cwd: workspaceRoot, encoding: 'utf8', input: input && JSON.stringify(input) }))
+  for (const profile of ['codex', 'claude']) {
+    const { checkIn, workspace } = inspect(['check-in', '--profile', profile])
+    if (workspace.graph !== 'not-checked' || workspace.instructions.instructionTarget !== 'AGENTS.md' ||
+        !existsSync(join(installed, checkIn.skill)) || !existsSync(join(installed, checkIn.guide.split('#')[0]))) {
+      throw new Error('installed check-in could not locate its host guidance')
+    }
+  }
+  const { retrospective, snapshot } = inspect(['retrospective', '--stdin'], { questions: ['Which inspection governs the telescope loan?'] })
+  if (!retrospective.searches[0].evidence?.sources.some(source => source.id === 'loan:inspection')) {
+    throw new Error('installed retrospective did not retrieve the fixture evidence')
+  }
+  const note = inspect(['feedback-note', '--stdin'], {
+    audience: 'atelier', message: 'I found the earlier decision.', metrics: { snapshot, include: ['setup'] },
+  })
+  if (note.compose !== null || note.saved !== false || note.sent !== false || /telescope|loan:inspection/i.test(JSON.stringify(note))) {
+    throw new Error('installed private feedback did not stay separate from the review')
+  }
+  console.log('[consumer:workspace] both host guides, private retrieval and an unaddressed feedback preview passed')
+
   run('git', ['init', '--quiet'], { cwd: tempRoot })
   writeFileSync(join(tempRoot, 'public-note.md'), 'invented public fixture\n')
   run('git', ['add', 'public-note.md'], { cwd: tempRoot })

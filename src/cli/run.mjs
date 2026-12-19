@@ -126,6 +126,7 @@ Core commands:
   adopt                           Add Atelier to an existing repo/workspace.
   workspace status|discover|orient Inspect working context, possibilities and gaps.
   workspace verify|recover|review Check evidence, recovery and reported use.
+  workspace retrospective         Review change and practice privately.
   setup --yes                     Repair ignored local machine state.
   graph [--check]                 Build or check the knowledge graph.
   graphmark check [--json]        Verify GraphMark records: contract, edition and audience.
@@ -241,10 +242,13 @@ reviewed baselines. Surrounding user content is never modified.`,
 
 Read one JSON request from stdin (maximum 1 MiB). Start takes {"config":{"id":"SESSION","fields":[{"id":"FIELD","source":{"ref":"packet.md","digest":"SHA256"}}]}}. Read/recover take {"sessionId":"SESSION"}. Event takes {"sessionId":"SESSION","event":{"id":"UNIQUE","expectedRevision":0,"type":"answer","text":"ANSWER"}}. Run from the intended Git workspace with ignored .atelier-local/. Saves are private drafts, never canonical source edits.`,
     workspace: `Usage: ${c} workspace [status|discover|verify|recover|checkpoint] [--project FILE] [--json]
+       ${c} workspace check-in --profile codex|claude [--json]
        ${c} workspace discover [--stdin] | orient [--question TEXT | --stdin]
        ${c} workspace impact --id RECORD [--stdin]
        ${c} workspace integrate --target AGENTS.md|CLAUDE.md|GEMINI.md
        ${c} workspace changes --stdin | review [--stdin] | contribute --stdin
+       ${c} workspace retrospective [--stdin] | retrospective-feedback --stdin
+       ${c} workspace feedback-note --stdin
        ${c} workspace develop [--stdin] | acceptance [--stdin] | follow-up --stdin
 
 Local, read-only. Start at the intended project root. All except contribute, acceptance
@@ -252,10 +256,16 @@ and follow-up accept --project FILE and --expected BINDING (from status --json).
 No parent search. develop compares practice examples and goals. acceptance lists
 fresh-session trials or checks observations. follow-up drafts a public issue reply.
 Only use a trusted, permitted project. Deep checks inspect enrolled sources; status,
-integrate and orient without a question do not build a graph. --stdin reads bounded
+check-in, integrate and orient without a question do not build a graph.
+check-in locates the bundled skill and identifies safe setup previews for one host.
+--stdin reads bounded
 JSON: {"question":"..."}, use records, a checkpoint, observations or invented feedback.
-checkpoint emits JSON for changes. Reports can be private. verify exits 1 on blocking
-mechanical issues. No host activation, acceptance, repair or sharing is inferred.
+retrospective accepts authorized observations and up to three private search questions.
+retrospective-feedback previews only
+selected aggregates. feedback-note previews one private message and can return a
+confirmed compose link. It only inspects a project for optional Atelier metrics.
+Nothing is sent. checkpoint emits JSON for changes. Reports can be private.
+verify exits 1 on blocking mechanical issues. No host activation, acceptance, repair or sharing is inferred.
 See docs/guides/workspace.md for input formats, integration, undo and return checks.`,
     knowledge: `Usage: ${c} knowledge check|context|evaluate|dashboard [--project FILE] [--plan FILE]
        ${c} knowledge session start|read|event|recover|list [--project FILE] [--plan FILE]

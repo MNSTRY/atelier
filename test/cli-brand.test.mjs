@@ -31,6 +31,7 @@ Core commands:
   adopt                           Add Atelier to an existing repo/workspace.
   workspace status|discover|orient Inspect working context, possibilities and gaps.
   workspace verify|recover|review Check evidence, recovery and reported use.
+  workspace retrospective         Review change and practice privately.
   setup --yes                     Repair ignored local machine state.
   graph [--check]                 Build or check the knowledge graph.
   graphmark check [--json]        Verify GraphMark records: contract, edition and audience.
